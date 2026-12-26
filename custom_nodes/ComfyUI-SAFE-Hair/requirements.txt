@@ -1,5 +1,6 @@
 rtree
 mediapipe
+onnxruntime
 opencv-python
 transformers
 omegaconf

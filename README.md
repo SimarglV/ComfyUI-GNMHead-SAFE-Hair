@@ -31,13 +31,50 @@ pip install onnxruntime
 pip install -e /path/to/gnm
 ```
 
-Required model files (not included in this repository):
+## Downloading models
 
-- `models/gnm/v4_0/gnm_head.npz` — GNM Head v4.0 model;
-- `models/gnm/face_landmarker.task` — MediaPipe FaceLandmarker;
-- `models/gnm/det_10g.onnx` — InsightFace SCRFD detector;
-- `models/gnm/mb1_120x120.onnx` — 3DDFA_V2 MB1 landmark regressor;
-- `models/safe_hair/safehair_hair20k.pt`, `curl_bank.npz`, `usc_template.npz`, `usc_template_landmarks.npz` — SAFE-Hair checkpoint, curl bank and template files.
+Large model weights are not stored in this repository. Download them with the helper script (standard Python 3, no extra packages):
+
+```bash
+python scripts/download_models.py --models-dir /path/to/ComfyUI/models
+```
+
+The script downloads into the ComfyUI `models/` directory:
+
+| File | Source |
+| :--- | :--- |
+| `gnm/v4_0/gnm_head.npz` | https://huggingface.co/google/gnm-v4/resolve/main/v4_0/gnm_head.npz |
+| `gnm/face_landmarker.task` | https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task |
+| `gnm/det_10g.onnx` | https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_l.zip (`det_10g.onnx` from the archive) |
+| `gnm/mb1_120x120.onnx` | https://huggingface.co/Stable-Human/3ddfa_v2/resolve/main/mb1_120x120.onnx |
+| `safe_hair/safehair_hair20k.pt` | https://huggingface.co/WANGAndyYucheng/SAFE-Hair/resolve/main/safehair_hair20k.pt |
+| `safe_hair/curl/curl_bank.npz` | https://huggingface.co/WANGAndyYucheng/SAFE-Hair/resolve/main/curl_bank.npz |
+
+It also copies the small bundled mapping files from `models/` (`mediapipe_468_gnm.npz`, `sparse68_normals.npz`, `tddfa_head_v3.npz`, `usc_template_lm68.npz`).
+
+### SAFE-Hair template
+
+`usc_template.npz` is derived from the non-redistributable USC-HairSalon `head_model.obj` and is not downloaded automatically. Build it once following the SAFE-Hair instructions:
+
+```bash
+cd custom_nodes/ComfyUI-SAFE-Hair/SAFE-Hair
+python scripts/build_template.py \
+  --head $USC/hairstyles/head_model.obj \
+  --roots_from $USC/hairstyles \
+  --out usc_template.npz
+```
+
+Copy `usc_template.npz` to `models/safe_hair/usc_template.npz`. `usc_template_landmarks.npz` is generated automatically on first run if missing.
+
+Manual alternative (Hugging Face CLI):
+
+```bash
+hf download google/gnm-v4 v4_0/gnm_head.npz --local-dir models/gnm
+hf download WANGAndyYucheng/SAFE-Hair safehair_hair20k.pt curl_bank.npz --local-dir models/safe_hair
+curl -L -o models/gnm/mb1_120x120.onnx https://huggingface.co/Stable-Human/3ddfa_v2/resolve/main/mb1_120x120.onnx
+curl -L -o models/gnm/face_landmarker.task https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
+# buffalo_l.zip -> extract det_10g.onnx to models/gnm/det_10g.onnx
+```
 
 ## Workflows
 
