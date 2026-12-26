@@ -1,0 +1,611 @@
+"""ComfyUI nodes for Google GNM Head (parametric human head model).
+
+Pipeline: GNM Head Load (models/gnm/*.npz) -> optional GNM Expression/Identity
+Sample -> GNM Head Generate (MESH for the mesh-processing nodes).
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+import os
+
+import cv2
+import mediapipe as mp
+import numpy as np
+import onnxruntime as ort
+import torch
+from mediapipe.tasks import python as mppt
+from mediapipe.tasks.python import vision
+
+import folder_paths
+import comfy.model_management
+from comfy_api.latest import io
+
+from gnm.shape import gnm_common, gnm_landmarks, gnm_numpy, gnm_pytorch, semantic_sampler
+
+CATEGORY = "GNM Head"
+
+GNM_HEAD = io.Custom("GNM_HEAD")
+GNM_PARAMS = io.Custom("GNM_PARAMS")
+
+GNM_DIR = os.path.join(folder_paths.models_dir, "gnm")
+folder_paths.add_model_folder_path("gnm", GNM_DIR)
+FACE_LANDMARKER_PATH = os.path.join(GNM_DIR, "face_landmarker.task")
+DENSE_LANDMARK_FILE = os.path.join(GNM_DIR, "mediapipe_468_gnm.npz")
+SCRFD_ONNX_PATH = os.path.join(GNM_DIR, "det_10g.onnx")
+TDDFA_ONNX_PATH = os.path.join(GNM_DIR, "mb1_120x120.onnx")
+TDDFA_BASE_PATH = os.path.join(GNM_DIR, "tddfa_head_v3.npz")
+SPARSE68_NORMALS_PATH = os.path.join(GNM_DIR, "sparse68_normals.npz")
+
+# MediaPipe FaceMesh landmarks corresponding to the 68 GNM sparse landmarks (iBUG order).
+_MEDIAPIPE_68 = [
+    127, 93, 132, 58, 172, 136, 150, 176, 175, 400, 379, 365, 397, 288, 361, 323, 356,
+    70, 63, 66, 107, 55,
+    285, 336, 296, 293, 300,
+    168, 197, 195, 4,
+    98, 240, 2, 460, 327,
+    247, 29, 28, 173, 158, 144,
+    398, 258, 259, 467, 387, 385,
+    61, 74, 72, 11, 302, 270, 291, 321, 405, 17, 181, 91,
+    61, 41, 12, 271, 291, 403, 15, 179,
+]
+_MEDIAPIPE_68_WEIGHTS = np.array([0.6] * 17 + [0.8] * 10 + [1.0] * 9 + [1.2] * 12 + [1.2] * 20, np.float32)
+_MEDIAPIPE_FACE_OVAL = {
+    10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377,
+    152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109,
+}
+_MEDIAPIPE_468_WEIGHTS = np.array([0.6 if i in _MEDIAPIPE_FACE_OVAL else 1.0 for i in range(468)], np.float32)
+
+# Small model files, kept for the session and keyed by resolved path.
+_GNM_CACHE: dict[str, gnm_numpy.GNM] = {}
+_EXPRESSION_SAMPLER: semantic_sampler.ExpressionSampler | None = None
+_IDENTITY_SAMPLER: semantic_sampler.IdentitySampler | None = None
+
+
+def _load_gnm(model_file: str) -> gnm_numpy.GNM:
+    path = folder_paths.get_full_path("gnm", model_file)
+    if path is None:
+        raise FileNotFoundError(f"GNM model file not found in models/gnm: {model_file}")
+    cached = _GNM_CACHE.get(path)
+    if cached is None:
+        cached = gnm_numpy.GNM.from_custom_file(path)
+        _GNM_CACHE[path] = cached
+    return cached
+
+
+def _expression_sampler() -> semantic_sampler.ExpressionSampler:
+    global _EXPRESSION_SAMPLER
+    if _EXPRESSION_SAMPLER is None:
+        _EXPRESSION_SAMPLER = semantic_sampler.ExpressionSampler()
+    return _EXPRESSION_SAMPLER
+
+
+def _identity_sampler() -> semantic_sampler.IdentitySampler:
+    global _IDENTITY_SAMPLER
+    if _IDENTITY_SAMPLER is None:
+        _IDENTITY_SAMPLER = semantic_sampler.IdentitySampler()
+    return _IDENTITY_SAMPLER
+
+
+def _detect_face_points(image: torch.Tensor) -> tuple[np.ndarray, np.ndarray]:
+    img = (image[0].clamp(0, 1) * 255).round().to(torch.uint8).cpu().numpy()
+    h, w = img.shape[:2]
+    options = vision.FaceLandmarkerOptions(
+        base_options=mppt.BaseOptions(model_asset_path=FACE_LANDMARKER_PATH),
+        running_mode=vision.RunningMode.IMAGE,
+        num_faces=1,
+    )
+    detector = vision.FaceLandmarker.create_from_options(options)
+    try:
+        result = detector.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(img)))
+    finally:
+        detector.close()
+    if not result.face_landmarks:
+        raise ValueError("GNM Head Fit Image: no face detected in the image")
+    points = np.array([[p.x * w, p.y * h] for p in result.face_landmarks[0]], np.float32)
+    return points, img
+
+
+def _scrfd_detect(img: np.ndarray) -> list[tuple[np.ndarray, np.ndarray, float]]:
+    sess = ort.InferenceSession(SCRFD_ONNX_PATH, providers=["CPUExecutionProvider"])
+    input_name = sess.get_inputs()[0].name
+    output_names = [o.name for o in sess.get_outputs()]
+    size = (640, 640)
+    blob = cv2.dnn.blobFromImage(img, 1.0 / 128, size, (127.5, 127.5, 127.5), swapRB=False)
+    outs = sess.run(output_names, {input_name: blob})
+    scores_list, bboxes_list, kpss_list = [], [], []
+    for idx, stride in enumerate((8, 16, 32)):
+        scores = outs[idx].reshape(-1)
+        bbox_preds = outs[idx + 3].reshape(-1, 4) * stride
+        kps_preds = outs[idx + 6].reshape(-1, 10) * stride
+        height, width = size[1] // stride, size[0] // stride
+        anchors = np.stack(np.mgrid[:height, :width][::-1], axis=-1).astype(np.float32)
+        anchors = np.stack([(anchors * stride).reshape((-1, 2))] * 2, axis=1).reshape((-1, 2))
+        pos = np.where(scores >= 0.5)[0]
+        if len(pos) == 0:
+            continue
+        scores_list.append(scores[pos])
+        bboxes_list.append(_distance2bbox(anchors, bbox_preds)[pos])
+        kpss_list.append(_distance2kps(anchors, kps_preds)[pos])
+    if not scores_list:
+        return []
+    scores = np.concatenate(scores_list).reshape(-1)
+    bboxes = np.vstack(bboxes_list)
+    kpss = np.vstack(kpss_list)
+    scale = np.array([img.shape[1] / size[0], img.shape[0] / size[1]], np.float32)
+    dets = []
+    for i in scores.argsort()[::-1]:
+        bbox = (bboxes[i].reshape(2, 2) * scale).reshape(-1)
+        kps = kpss[i].reshape(5, 2) * scale
+        score = float(scores[i])
+        if all(_iou(bbox, d[0]) <= 0.4 for d in dets):
+            dets.append((bbox, kps, score))
+    return dets
+
+
+def _distance2bbox(points, distance):
+    return np.stack([
+        points[:, 0] - distance[:, 0], points[:, 1] - distance[:, 1],
+        points[:, 0] + distance[:, 2], points[:, 1] + distance[:, 3],
+    ], axis=-1)
+
+
+def _distance2kps(points, distance):
+    preds = []
+    for i in range(0, distance.shape[1], 2):
+        preds.append(points[:, i % 2] + distance[:, i])
+        preds.append(points[:, i % 2 + 1] + distance[:, i + 1])
+    return np.stack(preds, axis=-1)
+
+
+def _iou(a, b):
+    xx1, yy1 = max(a[0], b[0]), max(a[1], b[1])
+    xx2, yy2 = min(a[2], b[2]), min(a[3], b[3])
+    inter = max(0.0, xx2 - xx1) * max(0.0, yy2 - yy1)
+    area_a = (a[2] - a[0]) * (a[3] - a[1])
+    area_b = (b[2] - b[0]) * (b[3] - b[1])
+    return inter / max(area_a + area_b - inter, 1e-6)
+
+
+def _tddfa_68(img: np.ndarray) -> np.ndarray | None:
+    if not (os.path.isfile(SCRFD_ONNX_PATH) and os.path.isfile(TDDFA_ONNX_PATH) and os.path.isfile(TDDFA_BASE_PATH)):
+        return None
+    dets = _scrfd_detect(img)
+    if not dets:
+        return None
+    left, top, right, bottom = dets[0][0]
+    old_size = (right - left + bottom - top) / 2
+    cx = right - (right - left) / 2.0
+    cy = bottom - (bottom - top) / 2.0 + old_size * 0.14
+    size = int(old_size * 1.58)
+    roi = [cx - size / 2, cy - size / 2, cx + size / 2, cy + size / 2]
+    sx, sy, ex, ey = [int(round(v)) for v in roi]
+    dh, dw = ey - sy, ex - sx
+    crop = np.zeros((dh, dw, 3), np.uint8)
+    sx0, sy0, ex0, ey0 = max(0, sx), max(0, sy), min(img.shape[1], ex), min(img.shape[0], ey)
+    dsx, dsy = sx0 - sx, sy0 - sy
+    crop[dsy:dsy + (ey0 - sy0), dsx:dsx + (ex0 - sx0)] = img[sy0:ey0, sx0:ex0, ::-1]
+    crop = cv2.resize(crop, (120, 120), interpolation=cv2.INTER_LINEAR)
+    inp = (crop.astype(np.float32).transpose(2, 0, 1)[None] - 127.5) / 128.0
+    sess = ort.InferenceSession(TDDFA_ONNX_PATH, providers=["CPUExecutionProvider"])
+    out = sess.run(None, {sess.get_inputs()[0].name: inp})[0].flatten()
+    base = np.load(TDDFA_BASE_PATH)
+    param = out * base["std"] + base["mean"]
+    R_ = param[:12].reshape(3, 4)
+    R, offset = R_[:, :3], R_[:, 3:4]
+    shp = param[12:52].reshape(-1, 1)
+    exp = param[52:].reshape(-1, 1)
+    pts = R @ (base["u_base"] + base["w_shp_base"] @ shp + base["w_exp_base"] @ exp).reshape(3, -1, order="F") + offset
+    pts[0] -= 1
+    pts[2] -= 1
+    pts[1] = 120 - pts[1]
+    scale_x, scale_y = (ex - sx) / 120, (ey - sy) / 120
+    pts[0] = pts[0] * scale_x + sx
+    pts[1] = pts[1] * scale_y + sy
+    return np.stack([pts[0], pts[1]], axis=1).astype(np.float32)
+
+
+def _detect_view_points(image: torch.Tensor) -> tuple[np.ndarray, np.ndarray, str]:
+    try:
+        points, img = _detect_face_points(image)
+        return points, img, "mediapipe"
+    except ValueError as mp_error:
+        img = (image[0].clamp(0, 1) * 255).round().to(torch.uint8).cpu().numpy()
+        points = _tddfa_68(img)
+        if points is None:
+            raise mp_error
+        return points, img, "tddfa"
+
+
+def _landmark_data(gnm: gnm_numpy.GNM, kind: str, dense: bool):
+    normals = None
+    if kind == "tddfa":
+        config = gnm_landmarks.load_landmarks(gnm_landmarks.GNMLandmarksType.HEAD_SPARSE_68)
+        idx, w = config.indices, config.weights.astype(np.float32)
+        weights = _MEDIAPIPE_68_WEIGHTS
+        if os.path.isfile(SPARSE68_NORMALS_PATH):
+            normals = np.load(SPARSE68_NORMALS_PATH)["normals"].astype(np.float32)
+    elif dense and os.path.isfile(DENSE_LANDMARK_FILE):
+        mapping = np.load(DENSE_LANDMARK_FILE)
+        idx = mapping["indices"].astype(np.int32)
+        w = mapping["weights"].astype(np.float32)
+        weights = _MEDIAPIPE_468_WEIGHTS
+    else:
+        config = gnm_landmarks.load_landmarks(gnm_landmarks.GNMLandmarksType.HEAD_SPARSE_68)
+        idx, w = config.indices, config.weights.astype(np.float32)
+        weights = _MEDIAPIPE_68_WEIGHTS
+    tpl = np.asarray(gnm.template_vertex_positions, np.float32)
+    return dict(
+        lm_tpl=(tpl[idx] * w[..., None]).sum(1),
+        id_basis=(np.asarray(gnm.vertex_identity_basis, np.float32)[:, idx, :] * w[None, :, :, None]).sum(2),
+        expr_basis=(np.asarray(gnm.expression_basis, np.float32)[:, idx, :] * w[None, :, :, None]).sum(2),
+        weights=weights,
+        normals=normals,
+    )
+
+
+def _axis_angle_to_matrix(r: torch.Tensor) -> torch.Tensor:
+    theta = r.norm() + 1e-12
+    k = r / theta
+    K = torch.zeros(3, 3, dtype=r.dtype, device=r.device)
+    K[0, 1], K[0, 2], K[1, 0], K[1, 2], K[2, 0], K[2, 1] = -k[2], k[1], k[2], -k[0], -k[1], k[0]
+    return torch.eye(3, dtype=r.dtype, device=r.device) + torch.sin(theta) * K + (1 - torch.cos(theta)) * (K @ K)
+
+
+def _fit_gnm_to_landmarks(gnm: gnm_numpy.GNM, view_specs: list[dict], iters: int, fit_expression: bool):
+    device = comfy.model_management.get_torch_device()
+    f_n = 1.2
+    K = np.array([[f_n, 0, 0], [0, f_n, 0], [0, 0, 1]], np.float64)
+    cache = {}
+    views = []
+    for spec in view_specs:
+        key = (spec["kind"], spec["dense"])
+        if key not in cache:
+            cache[key] = _landmark_data(gnm, spec["kind"], spec["dense"])
+        data = cache[key]
+        obs = spec["obs"]
+        valid = data["weights"] > 0
+        obs_mean = obs[valid].mean(0)
+        face_scale = float((obs[valid].max(0) - obs[valid].min(0)).max())
+        obs_n = (obs - obs_mean) / face_scale
+        ok, rvec, tvec = cv2.solvePnP(data["lm_tpl"][valid].astype(np.float64), obs_n[valid].astype(np.float64),
+                                      K, None, flags=cv2.SOLVEPNP_EPNP)
+        ok, rvec, tvec = cv2.solvePnP(data["lm_tpl"][valid].astype(np.float64), obs_n[valid].astype(np.float64),
+                                      K, None, rvec, tvec, useExtrinsicGuess=True, flags=cv2.SOLVEPNP_ITERATIVE)
+        if not ok:
+            raise RuntimeError("GNM Head Fit Image: failed to estimate initial head pose")
+        views.append(dict(
+            lm_tpl_t=torch.tensor(data["lm_tpl"], dtype=torch.float32, device=device),
+            id_t=torch.tensor(data["id_basis"], dtype=torch.float32, device=device),
+            expr_t=torch.tensor(data["expr_basis"], dtype=torch.float32, device=device),
+            weights_t=torch.tensor(data["weights"], dtype=torch.float32, device=device),
+            normals_t=(torch.tensor(data["normals"], dtype=torch.float32, device=device)
+                       if data["normals"] is not None else None),
+            obs_t=torch.tensor(obs_n, dtype=torch.float32, device=device),
+            rotvec=torch.tensor(rvec[:, 0], dtype=torch.float32, device=device, requires_grad=True),
+            trans=torch.tensor(tvec[:, 0], dtype=torch.float32, device=device, requires_grad=True),
+            face_scale=face_scale,
+            obs_mean=obs_mean,
+            is_front=spec["is_front"],
+        ))
+
+    id_dim = cache[(view_specs[0]["kind"], view_specs[0]["dense"])]["id_basis"].shape[0]
+    expr_dim = cache[(view_specs[0]["kind"], view_specs[0]["dense"])]["expr_basis"].shape[0]
+    identity = torch.zeros(id_dim, dtype=torch.float32, device=device, requires_grad=True)
+    expression = torch.zeros(expr_dim, dtype=torch.float32, device=device, requires_grad=True)
+    pose_params = [p for v in views for p in (v["rotvec"], v["trans"])]
+    groups = [dict(params=pose_params, lr=0.01), dict(params=[identity], lr=0.03)]
+    if fit_expression:
+        groups.append(dict(params=[expression], lr=0.02))
+    opt = torch.optim.Adam(groups)
+
+    def project(view, with_expression):
+        landmarks = view["lm_tpl_t"] + torch.einsum("i,ilc->lc", identity, view["id_t"])
+        if with_expression:
+            landmarks = landmarks + torch.einsum("e,elc->lc", expression, view["expr_t"])
+        R = _axis_angle_to_matrix(view["rotvec"])
+        Xc = landmarks @ R.T + view["trans"]
+        proj = f_n * Xc[:, :2] / Xc[:, 2].clamp_min(1e-4)[:, None]
+        return Xc, R, proj
+
+    for _ in range(iters):
+        losses = []
+        for view in views:
+            Xc, R, proj = project(view, fit_expression and view["is_front"])
+            w = view["weights_t"]
+            if view["normals_t"] is not None:
+                vis = ((view["normals_t"] @ R.T) * (-Xc)).sum(-1) > 0
+                w = w * (0.05 + 0.95 * vis.float())
+            losses.append((w * (proj - view["obs_t"]).pow(2).sum(-1)).sum() / w.sum().clamp_min(1e-3))
+        loss = torch.stack(losses).mean() + 1e-3 * identity.pow(2).mean()
+        if fit_expression:
+            loss = loss + 0.03 * expression.pow(2).mean()
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+
+    with torch.no_grad():
+        proj_list = []
+        for view in views:
+            _, _, proj = project(view, fit_expression and view["is_front"])
+            proj_list.append(proj.cpu().numpy() * view["face_scale"] + view["obs_mean"])
+    identity_np = identity.detach().cpu().numpy().astype(np.float32)
+    expression_np = (expression.detach().cpu().numpy().astype(np.float32)
+                     if fit_expression else np.zeros(expr_dim, np.float32))
+    return identity_np, expression_np, proj_list
+
+
+def _draw_fit_preview(img: np.ndarray, obs: np.ndarray, proj: np.ndarray) -> np.ndarray:
+    canvas = img.copy()
+    r = max(1, min(img.shape[:2]) // 256)
+    for x, y in obs:
+        cv2.circle(canvas, (int(round(float(x))), int(round(float(y)))), r + 1, (0, 255, 0), 1)
+    for x, y in proj:
+        cv2.circle(canvas, (int(round(float(x))), int(round(float(y)))), r, (255, 60, 30), -1)
+    return canvas
+
+
+def _join_previews(canvases: list[np.ndarray]) -> torch.Tensor:
+    height = max(c.shape[0] for c in canvases)
+    width = sum(c.shape[1] for c in canvases)
+    out = np.zeros((height, width, 3), np.uint8)
+    x = 0
+    for canvas in canvases:
+        out[:canvas.shape[0], x:x + canvas.shape[1]] = canvas
+        x += canvas.shape[1]
+    return torch.from_numpy(out).float().unsqueeze(0) / 255.0
+
+
+def _euler_deg(yaw: float, pitch: float, roll: float) -> np.ndarray:
+    """Yaw (Y) * pitch (X) * roll (Z) rotation in degrees -> GNM axis-angle."""
+    cy, sy = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
+    cx, sx = math.cos(math.radians(pitch)), math.sin(math.radians(pitch))
+    cz, sz = math.cos(math.radians(roll)), math.sin(math.radians(roll))
+    ry = np.array([[cy, 0.0, sy], [0.0, 1.0, 0.0], [-sy, 0.0, cy]], np.float32)
+    rx = np.array([[1.0, 0.0, 0.0], [0.0, cx, -sx], [0.0, sx, cx]], np.float32)
+    rz = np.array([[cz, -sz, 0.0], [sz, cz, 0.0], [0.0, 0.0, 1.0]], np.float32)
+    return gnm_common.rotation_matrix_to_axis_angles(ry @ rx @ rz)
+
+
+class GNMHeadLoad(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="GNMHeadLoad",
+            display_name="GNM Head Load",
+            category=CATEGORY,
+            description="Load a GNM Head model (.npz from models/gnm). Download gnm_head.npz for v4 there; the GNM ecosystem repo (github.com/google/gnm) documents the model.",
+            search_aliases=["gnm", "parametric head", "3dmm"],
+            inputs=[
+                io.Combo.Input("model_file", options=folder_paths.get_filename_list("gnm")),
+            ],
+            outputs=[GNM_HEAD.Output()],
+        )
+
+    @classmethod
+    def execute(cls, model_file: str):
+        return io.NodeOutput(_load_gnm(model_file))
+
+
+class GNMExpressionSample(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="GNMExpressionSample",
+            display_name="GNM Expression Sample",
+            category=CATEGORY,
+            description="Sample a GNM expression parameter vector from a semantic label.",
+            inputs=[
+                io.Combo.Input("label", options=[e.name for e in semantic_sampler.Expression], default="HAPPY"),
+                io.Float.Input("strength", default=1.0, min=0.0, max=3.0, step=0.05, tooltip="Scales the sampled expression coefficients."),
+                io.Int.Input("seed", default=0, min=0, max=0xFFFFFFFFFFFFFFFF, control_after_generate=True),
+            ],
+            outputs=[GNM_PARAMS.Output()],
+        )
+
+    @classmethod
+    def execute(cls, label: str, strength: float, seed: int):
+        vector = _expression_sampler().sample_expression(
+            semantic_sampler.Expression[label], num_samples=1,
+            rng=np.random.default_rng(seed),
+        )[0] * strength
+        return io.NodeOutput({"expression": vector})
+
+
+class GNMIdentitySample(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="GNMIdentitySample",
+            display_name="GNM Identity Sample",
+            category=CATEGORY,
+            description="Sample a GNM identity parameter vector from gender and ethnicity attributes.",
+            inputs=[
+                io.Combo.Input("gender", options=[g.name for g in semantic_sampler.Gender], default="FEMALE"),
+                io.Combo.Input("ethnicity", options=[e.name for e in semantic_sampler.Ethnicity], default="ASIAN"),
+                io.Int.Input("seed", default=0, min=0, max=0xFFFFFFFFFFFFFFFF, control_after_generate=True),
+            ],
+            outputs=[GNM_PARAMS.Output()],
+        )
+
+    @classmethod
+    def execute(cls, gender: str, ethnicity: str, seed: int):
+        vector = _identity_sampler().sample_identity(
+            semantic_sampler.Gender[gender], semantic_sampler.Ethnicity[ethnicity],
+            num_samples=1, rng=np.random.default_rng(seed),
+        )[0]
+        return io.NodeOutput({"identity": vector})
+
+
+class GNMHeadFitImage(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="GNMHeadFitImage",
+            display_name="GNM Head Fit Image",
+            category=CATEGORY,
+            description="Fit GNM identity and expression coefficients to a portrait using MediaPipe 468 landmarks (front/3/4) with 3DDFA 68-landmark profile fallback.",
+            search_aliases=["gnm", "fit", "portrait", "identity", "face", "profile"],
+            inputs=[
+                io.Image.Input("image"),
+                GNM_HEAD.Input("gnm"),
+                io.Boolean.Input("fit_expression", default=True),
+                io.Float.Input("expression_strength", default=1.0, min=0.0, max=3.0, step=0.05),
+                io.Int.Input("iters", default=500, min=50, max=2000, step=50),
+                io.Boolean.Input("dense_landmarks", default=True,
+                                 tooltip="Use all 468 MediaPipe landmarks mapped to GNM skin for a much closer face shape (faster fallback: 68 landmarks)"),
+                io.Image.Input("image_side", optional=True,
+                               tooltip="Optional additional view (3/4 or side): shares identity, fits its own pose/camera"),
+                io.Image.Input("image_back", optional=True,
+                               tooltip="Optional back view: shares identity, fits its own pose/camera; expression is taken from the front image"),
+            ],
+            outputs=[
+                GNM_PARAMS.Output(),
+                io.Image.Output(display_name="preview"),
+            ],
+        )
+
+    @classmethod
+    def execute(cls, image, gnm, fit_expression=True, expression_strength=1.0, iters=500, dense_landmarks=True,
+                image_side=None, image_back=None):
+        dense = bool(dense_landmarks) and os.path.isfile(DENSE_LANDMARK_FILE)
+        if dense_landmarks and not dense:
+            logging.warning("GNM Head Fit Image: %s not found, falling back to 68 landmarks", DENSE_LANDMARK_FILE)
+        frames = [image[:1]]
+        for extra in (image_side, image_back):
+            if extra is not None:
+                frames.extend(extra[i:i + 1] for i in range(extra.shape[0]))
+        views, imgs, previews = [], [], []
+        for vi, frame in enumerate(frames):
+            try:
+                points, img, kind = _detect_view_points(frame)
+            except ValueError as e:
+                if vi == 0:
+                    raise
+                logging.warning("GNM Head Fit Image: skipped extra view %d: %s", vi + 1, e)
+                continue
+            if kind == "tddfa":
+                obs = points
+                preview_obs, keep = obs, None
+            elif dense:
+                obs = points[:468]
+                preview_obs, keep = points[_MEDIAPIPE_68], np.asarray(_MEDIAPIPE_68)
+            else:
+                obs = points[_MEDIAPIPE_68]
+                preview_obs, keep = obs, None
+            views.append(dict(obs=obs, kind=kind, dense=dense if kind == "mediapipe" else False,
+                              is_front=(len(views) == 0)))
+            imgs.append(img)
+            previews.append((preview_obs, keep))
+        with torch.inference_mode(False), torch.enable_grad():
+            identity, expression, projs = _fit_gnm_to_landmarks(gnm, views, iters, fit_expression)
+        canvases = []
+        for img, (preview_obs, keep), proj in zip(imgs, previews, projs):
+            if keep is None:
+                obs_show, proj_show = preview_obs, proj
+            elif keep.dtype == bool:
+                obs_show, proj_show = preview_obs[keep], proj[keep]
+            else:
+                obs_show, proj_show = preview_obs, proj[keep]
+            canvases.append(_draw_fit_preview(img, obs_show, proj_show))
+        return io.NodeOutput({"identity": identity, "expression": expression * expression_strength}, _join_previews(canvases))
+
+
+class MeshCombine(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="MeshCombine",
+            display_name="Combine Meshes (MESH)",
+            category="3d",
+            description="Concatenate native MESH inputs into one MESH. scale/translate are applied to every input before combining, to align meshes from different coordinate spaces (e.g. GNM Head into the SAFE-Hair template space: scale ~992, translate_y ~-234).",
+            inputs=[
+                io.Mesh.Input("mesh_a"),
+                io.Mesh.Input("mesh_b", optional=True),
+                io.Mesh.Input("mesh_c", optional=True),
+                io.Float.Input("scale", default=1.0),
+                io.Float.Input("translate_x", default=0.0),
+                io.Float.Input("translate_y", default=0.0),
+                io.Float.Input("translate_z", default=0.0),
+            ],
+            outputs=[io.Mesh.Output()],
+        )
+
+    @classmethod
+    def execute(cls, mesh_a, mesh_b=None, mesh_c=None, scale=1.0,
+                translate_x=0.0, translate_y=0.0, translate_z=0.0):
+        meshes = [m for m in (mesh_a, mesh_b, mesh_c) if m is not None]
+        device = mesh_a.vertices.device
+        has_colors = any(m.vertex_colors is not None for m in meshes)
+        vertices, faces, colors = [], [], []
+        count = 0
+        for mesh in meshes:
+            offset = torch.tensor([translate_x, translate_y, translate_z], dtype=torch.float32, device=mesh.vertices.device)
+            v = (mesh.vertices[0] * scale + offset).to(device)
+            vertices.append(v)
+            faces.append((mesh.faces[0] + count).to(device))
+            if has_colors:
+                vc = mesh.vertex_colors[0] if mesh.vertex_colors is not None \
+                    else torch.ones(v.shape[0], 3, device=device)
+                colors.append(vc.to(device))
+            count += v.shape[0]
+        return io.NodeOutput(io.Mesh.Type(
+            vertices=torch.cat(vertices)[None], faces=torch.cat(faces)[None],
+            vertex_colors=torch.cat(colors)[None] if has_colors else None))
+
+
+class GNMHeadGenerate(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="GNMHeadGenerate",
+            display_name="GNM Head Generate",
+            category=CATEGORY,
+            description="Evaluate the GNM Head model into a MESH from identity/expression parameters and pose.",
+            inputs=[
+                GNM_HEAD.Input("gnm"),
+                GNM_PARAMS.Input("identity", optional=True, tooltip="Identity coefficients (e.g. from GNM Identity Sample). Empty = template face."),
+                GNM_PARAMS.Input("expression", optional=True, tooltip="Expression coefficients (e.g. from GNM Expression Sample). Empty = neutral face."),
+                io.Float.Input("head_yaw", default=0.0, min=-90.0, max=90.0, step=1.0, tooltip="Head joint yaw, degrees."),
+                io.Float.Input("head_pitch", default=0.0, min=-90.0, max=90.0, step=1.0, tooltip="Head joint pitch, degrees."),
+                io.Float.Input("head_roll", default=0.0, min=-90.0, max=90.0, step=1.0, tooltip="Head joint roll, degrees."),
+                io.Float.Input("eye_yaw", default=0.0, min=-45.0, max=45.0, step=1.0, tooltip="Both eyeballs yaw, degrees."),
+                io.Float.Input("eye_pitch", default=0.0, min=-45.0, max=45.0, step=1.0, tooltip="Both eyeballs pitch, degrees."),
+                io.Float.Input("translate_x", default=0.0, tooltip="Global translation."),
+                io.Float.Input("translate_y", default=0.0, tooltip="Global translation."),
+                io.Float.Input("translate_z", default=0.0, tooltip="Global translation."),
+            ],
+            outputs=[io.Mesh.Output()],
+        )
+
+    @classmethod
+    def execute(cls, gnm: gnm_numpy.GNM, identity: dict | None, expression: dict | None,
+                head_yaw, head_pitch, head_roll, eye_yaw, eye_pitch,
+                translate_x, translate_y, translate_z):
+        device = comfy.model_management.get_torch_device()
+        model = gnm_pytorch.GNM.from_gnm(gnm)
+        identity_vec = None
+        expression_vec = None
+        # GNM keeps its bases on CPU; the model is small, so evaluate there.
+        if identity and identity.get("identity") is not None:
+            identity_vec = torch.from_numpy(np.asarray(identity["identity"], np.float32))
+        if expression and expression.get("expression") is not None:
+            expression_vec = torch.from_numpy(np.asarray(expression["expression"], np.float32))
+
+        rotations = np.zeros((gnm.num_joints, 3), np.float32)
+        head = _euler_deg(head_yaw, head_pitch, head_roll)
+        eyes = _euler_deg(eye_yaw, eye_pitch, 0.0)
+        rotations[gnm.joint_names.index("head")] = head
+        rotations[gnm.joint_names.index("left_eye")] = eyes
+        rotations[gnm.joint_names.index("right_eye")] = eyes
+        translations = np.array([[translate_x, translate_y, translate_z]], np.float32)
+
+        vertices = model(
+            identity_vec[None] if identity_vec is not None else None,
+            expression_vec[None] if expression_vec is not None else None,
+            torch.from_numpy(rotations)[None],
+            torch.from_numpy(translations),
+        ).to(device)
+        faces = torch.from_numpy(gnm.triangles.astype(np.int64)).to(device)[None]
+        return io.NodeOutput(io.Mesh.Type(vertices=vertices, faces=faces))

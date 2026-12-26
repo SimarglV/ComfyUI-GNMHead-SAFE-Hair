@@ -1,0 +1,1199 @@
+{
+  "id": "7f3c1d8e-4b2a-4c9f-9d21-5a6e8b0c3f47",
+  "revision": 0,
+  "last_node_id": 13,
+  "last_link_id": 13,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "LoadImage",
+      "pos": [
+        -920,
+        80
+      ],
+      "size": [
+        340,
+        380
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "LoadImage",
+        "cnr_id": "comfy-core"
+      },
+      "inputs": [
+        {
+          "localized_name": "изображение",
+          "name": "image",
+          "type": "COMBO",
+          "widget": {
+            "name": "image"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "ИЗОБРАЖЕНИЕ",
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            1,
+            11
+          ]
+        },
+        {
+          "localized_name": "МАСКА",
+          "name": "MASK",
+          "type": "MASK",
+          "links": []
+        }
+      ],
+      "widgets_values": [
+        "IMG_20261226_141939[1].jpg",
+        "image"
+      ],
+      "widgets_values_named": {
+        "image": "IMG_20261226_141939[1].jpg",
+        "upload": "image"
+      }
+    },
+    {
+      "id": 2,
+      "type": "SAFEHairLoader",
+      "pos": [
+        -460,
+        -70
+      ],
+      "size": [
+        380,
+        160
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "SAFEHairLoader"
+      },
+      "inputs": [
+        {
+          "localized_name": "checkpoint",
+          "name": "checkpoint",
+          "type": "COMBO",
+          "widget": {
+            "name": "checkpoint"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "curl_bank",
+          "name": "curl_bank",
+          "type": "COMBO",
+          "widget": {
+            "name": "curl_bank"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "template",
+          "name": "template",
+          "type": "COMBO",
+          "widget": {
+            "name": "template"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "safehair",
+          "name": "safehair",
+          "type": "SAFEHAIR_MODEL",
+          "links": [
+            2
+          ]
+        }
+      ],
+      "widgets_values": [
+        "safehair_hair20k.pt",
+        "curl_bank.npz",
+        "usc_template.npz"
+      ],
+      "widgets_values_named": {
+        "checkpoint": "safehair_hair20k.pt",
+        "curl_bank": "curl_bank.npz",
+        "template": "usc_template.npz"
+      }
+    },
+    {
+      "id": 3,
+      "type": "SAFEHairReconstruct",
+      "pos": [
+        -20,
+        20
+      ],
+      "size": [
+        400,
+        310
+      ],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "SAFEHairReconstruct"
+      },
+      "inputs": [
+        {
+          "localized_name": "image",
+          "name": "image",
+          "type": "IMAGE",
+          "link": 1
+        },
+        {
+          "localized_name": "safehair",
+          "name": "safehair",
+          "type": "SAFEHAIR_MODEL",
+          "link": 2
+        },
+        {
+          "localized_name": "seed",
+          "name": "seed",
+          "type": "INT",
+          "widget": {
+            "name": "seed"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "fill",
+          "name": "fill",
+          "type": "FLOAT",
+          "widget": {
+            "name": "fill"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "refine",
+          "name": "refine",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "refine"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "iters",
+          "name": "iters",
+          "type": "INT",
+          "widget": {
+            "name": "iters"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "curl_gain",
+          "name": "curl_gain",
+          "type": "FLOAT",
+          "widget": {
+            "name": "curl_gain"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "min_occupancy",
+          "name": "min_occupancy",
+          "type": "FLOAT",
+          "widget": {
+            "name": "min_occupancy"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "mesh_strands",
+          "name": "mesh_strands",
+          "type": "INT",
+          "widget": {
+            "name": "mesh_strands"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "mesh_points",
+          "name": "mesh_points",
+          "type": "INT",
+          "widget": {
+            "name": "mesh_points"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "image_side",
+          "name": "image_side",
+          "shape": 7,
+          "type": "IMAGE",
+          "link": null
+        },
+        {
+          "localized_name": "image_back",
+          "name": "image_back",
+          "shape": 7,
+          "type": "IMAGE",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "preview",
+          "name": "preview",
+          "type": "IMAGE",
+          "links": [
+            10
+          ]
+        },
+        {
+          "localized_name": "mesh",
+          "name": "mesh",
+          "type": "MESH",
+          "links": [
+            8
+          ]
+        },
+        {
+          "localized_name": "obj",
+          "name": "obj",
+          "type": "FILE_3D_OBJ",
+          "links": []
+        }
+      ],
+      "widgets_values": [
+        44,
+        "fixed",
+        1,
+        true,
+        1000,
+        -1,
+        0.5,
+        10000,
+        16
+      ],
+      "widgets_values_named": {
+        "seed": 44,
+        "control_after_generate": "fixed",
+        "fill": 1,
+        "refine": true,
+        "iters": 1000,
+        "curl_gain": -1,
+        "min_occupancy": 0.5,
+        "mesh_strands": 10000,
+        "mesh_points": 16
+      }
+    },
+    {
+      "id": 4,
+      "type": "GNMHeadLoad",
+      "pos": [
+        -460,
+        400
+      ],
+      "size": [
+        340,
+        90
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "GNMHeadLoad"
+      },
+      "inputs": [
+        {
+          "localized_name": "model_file",
+          "name": "model_file",
+          "type": "COMBO",
+          "widget": {
+            "name": "model_file"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "GNM_HEAD",
+          "name": "GNM_HEAD",
+          "type": "GNM_HEAD",
+          "links": [
+            3,
+            12
+          ]
+        }
+      ],
+      "widgets_values": [
+        "v4_0\\gnm_head.npz"
+      ],
+      "widgets_values_named": {
+        "model_file": "v4_0\\gnm_head.npz"
+      }
+    },
+    {
+      "id": 5,
+      "type": "GNMHeadFitImage",
+      "pos": [
+        -460,
+        530
+      ],
+      "size": [
+        380,
+        210
+      ],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "GNMHeadFitImage"
+      },
+      "inputs": [
+        {
+          "localized_name": "image",
+          "name": "image",
+          "type": "IMAGE",
+          "link": 11
+        },
+        {
+          "localized_name": "gnm",
+          "name": "gnm",
+          "type": "GNM_HEAD",
+          "link": 12
+        },
+        {
+          "localized_name": "fit_expression",
+          "name": "fit_expression",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "fit_expression"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "expression_strength",
+          "name": "expression_strength",
+          "type": "FLOAT",
+          "widget": {
+            "name": "expression_strength"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "iters",
+          "name": "iters",
+          "type": "INT",
+          "widget": {
+            "name": "iters"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "image_side",
+          "name": "image_side",
+          "shape": 7,
+          "type": "IMAGE",
+          "link": null
+        },
+        {
+          "localized_name": "image_back",
+          "name": "image_back",
+          "shape": 7,
+          "type": "IMAGE",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "GNM_PARAMS",
+          "name": "GNM_PARAMS",
+          "type": "GNM_PARAMS",
+          "links": [
+            4,
+            5
+          ]
+        },
+        {
+          "localized_name": "preview",
+          "name": "preview",
+          "type": "IMAGE",
+          "links": [
+            13
+          ]
+        }
+      ],
+      "widgets_values": [
+        true,
+        1,
+        1000,
+        true
+      ],
+      "widgets_values_named": {
+        "fit_expression": true,
+        "expression_strength": 1,
+        "iters": 1000
+      }
+    },
+    {
+      "id": 6,
+      "type": "GNMHeadGenerate",
+      "pos": [
+        -20,
+        490
+      ],
+      "size": [
+        380,
+        330
+      ],
+      "flags": {},
+      "order": 7,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "GNMHeadGenerate"
+      },
+      "inputs": [
+        {
+          "localized_name": "gnm",
+          "name": "gnm",
+          "type": "GNM_HEAD",
+          "link": 3
+        },
+        {
+          "localized_name": "head_yaw",
+          "name": "head_yaw",
+          "type": "FLOAT",
+          "widget": {
+            "name": "head_yaw"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "head_pitch",
+          "name": "head_pitch",
+          "type": "FLOAT",
+          "widget": {
+            "name": "head_pitch"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "head_roll",
+          "name": "head_roll",
+          "type": "FLOAT",
+          "widget": {
+            "name": "head_roll"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "eye_yaw",
+          "name": "eye_yaw",
+          "type": "FLOAT",
+          "widget": {
+            "name": "eye_yaw"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "eye_pitch",
+          "name": "eye_pitch",
+          "type": "FLOAT",
+          "widget": {
+            "name": "eye_pitch"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "translate_x",
+          "name": "translate_x",
+          "type": "FLOAT",
+          "widget": {
+            "name": "translate_x"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "translate_y",
+          "name": "translate_y",
+          "type": "FLOAT",
+          "widget": {
+            "name": "translate_y"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "translate_z",
+          "name": "translate_z",
+          "type": "FLOAT",
+          "widget": {
+            "name": "translate_z"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "identity",
+          "name": "identity",
+          "shape": 7,
+          "type": "GNM_PARAMS",
+          "link": 4
+        },
+        {
+          "localized_name": "expression",
+          "name": "expression",
+          "shape": 7,
+          "type": "GNM_PARAMS",
+          "link": 5
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "СЕТКА",
+          "name": "MESH",
+          "type": "MESH",
+          "links": [
+            6
+          ]
+        }
+      ],
+      "widgets_values": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "widgets_values_named": {
+        "head_yaw": 0,
+        "head_pitch": 0,
+        "head_roll": 0,
+        "eye_yaw": 0,
+        "eye_pitch": 0,
+        "translate_x": 0,
+        "translate_y": 0,
+        "translate_z": 0
+      }
+    },
+    {
+      "id": 7,
+      "type": "MeshCombine",
+      "pos": [
+        440,
+        430
+      ],
+      "size": [
+        340,
+        200
+      ],
+      "flags": {},
+      "order": 9,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "MeshCombine"
+      },
+      "inputs": [
+        {
+          "localized_name": "mesh_a",
+          "name": "mesh_a",
+          "type": "MESH",
+          "link": 6
+        },
+        {
+          "localized_name": "scale",
+          "name": "scale",
+          "type": "FLOAT",
+          "widget": {
+            "name": "scale"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "translate_x",
+          "name": "translate_x",
+          "type": "FLOAT",
+          "widget": {
+            "name": "translate_x"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "translate_y",
+          "name": "translate_y",
+          "type": "FLOAT",
+          "widget": {
+            "name": "translate_y"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "translate_z",
+          "name": "translate_z",
+          "type": "FLOAT",
+          "widget": {
+            "name": "translate_z"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "mesh_b",
+          "name": "mesh_b",
+          "shape": 7,
+          "type": "MESH",
+          "link": null
+        },
+        {
+          "localized_name": "mesh_c",
+          "name": "mesh_c",
+          "shape": 7,
+          "type": "MESH",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "СЕТКА",
+          "name": "MESH",
+          "type": "MESH",
+          "links": [
+            7
+          ]
+        }
+      ],
+      "widgets_values": [
+        992,
+        0,
+        -234.4,
+        -26.9
+      ],
+      "widgets_values_named": {
+        "scale": 992,
+        "translate_x": 0,
+        "translate_y": -234.4,
+        "translate_z": -26.9
+      }
+    },
+    {
+      "id": 8,
+      "type": "MeshCombine",
+      "pos": [
+        840.0000000000002,
+        430
+      ],
+      "size": [
+        340,
+        200
+      ],
+      "flags": {},
+      "order": 10,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "MeshCombine"
+      },
+      "inputs": [
+        {
+          "localized_name": "mesh_a",
+          "name": "mesh_a",
+          "type": "MESH",
+          "link": 7
+        },
+        {
+          "localized_name": "scale",
+          "name": "scale",
+          "type": "FLOAT",
+          "widget": {
+            "name": "scale"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "translate_x",
+          "name": "translate_x",
+          "type": "FLOAT",
+          "widget": {
+            "name": "translate_x"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "translate_y",
+          "name": "translate_y",
+          "type": "FLOAT",
+          "widget": {
+            "name": "translate_y"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "translate_z",
+          "name": "translate_z",
+          "type": "FLOAT",
+          "widget": {
+            "name": "translate_z"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "mesh_b",
+          "name": "mesh_b",
+          "shape": 7,
+          "type": "MESH",
+          "link": 8
+        },
+        {
+          "localized_name": "mesh_c",
+          "name": "mesh_c",
+          "shape": 7,
+          "type": "MESH",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "СЕТКА",
+          "name": "MESH",
+          "type": "MESH",
+          "links": [
+            9
+          ]
+        }
+      ],
+      "widgets_values": [
+        1,
+        0,
+        0,
+        0
+      ],
+      "widgets_values_named": {
+        "scale": 1,
+        "translate_x": 0,
+        "translate_y": 0,
+        "translate_z": 0
+      }
+    },
+    {
+      "id": 9,
+      "type": "SaveGLB",
+      "pos": [
+        1240.0000000000002,
+        430
+      ],
+      "size": [
+        598.3076923076919,
+        639.0769230769224
+      ],
+      "flags": {},
+      "order": 11,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "SaveGLB",
+        "cnr_id": "comfy-core",
+        "Last Time Model File": "3d/head_with_hair_00012_.glb",
+        "Last Time Model Folder": "output",
+        "Camera Config": {
+          "cameraType": "perspective",
+          "fov": 35,
+          "hasCustomUp": false,
+          "state": {
+            "position": {
+              "x": -0.9072864986652611,
+              "y": 53.827970800072606,
+              "z": 467.0464622876657
+            },
+            "target": {
+              "x": -9.076302532790702,
+              "y": 45.38022321262096,
+              "z": -98.0413835506147
+            },
+            "zoom": 1,
+            "cameraType": "perspective",
+            "quaternion": {
+              "x": -0.007473118396295688,
+              "y": 0.0072273257019603715,
+              "z": 5.401357975772848e-05,
+              "w": 0.9999459562132175
+            },
+            "fov": 35,
+            "aspect": 1.18200408997955,
+            "near": 0.01,
+            "far": 10000,
+            "frustum": {
+              "left": -5,
+              "right": 5,
+              "top": 5,
+              "bottom": -5
+            }
+          }
+        },
+        "Light Config": {
+          "intensity": 2,
+          "hdri": {
+            "enabled": false,
+            "hdriPath": "",
+            "showAsBackground": false,
+            "intensity": 1
+          }
+        },
+        "Scene Config": {
+          "showGrid": false,
+          "backgroundColor": "#282828",
+          "backgroundImage": "",
+          "backgroundRenderMode": "tiled",
+          "models": [
+            {
+              "position": {
+                "x": 0,
+                "y": 0,
+                "z": 0
+              },
+              "quaternion": {
+                "x": 0,
+                "y": 0,
+                "z": 0,
+                "w": 1
+              },
+              "scale": {
+                "x": 1,
+                "y": 1,
+                "z": 1
+              }
+            }
+          ]
+        },
+        "Model Config": {
+          "upDirection": "original",
+          "materialMode": "original",
+          "showSkeleton": false,
+          "gizmo": {
+            "enabled": false,
+            "mode": "translate",
+            "position": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "rotation": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "scale": {
+              "x": 1,
+              "y": 1,
+              "z": 1
+            }
+          }
+        }
+      },
+      "inputs": [
+        {
+          "localized_name": "сетка",
+          "name": "mesh",
+          "type": "MESH,FILE_3D_GLB,FILE_3D_GLTF,FILE_3D_OBJ,FILE_3D_FBX,FILE_3D_STL,FILE_3D_USDZ,FILE_3D_PLY,FILE_3D_SPLAT,FILE_3D_SPZ,FILE_3D_KSPLAT,FILE_3D_SPLAT_ANY,FILE_3D_POINT_CLOUD_ANY,FILE_3D",
+          "link": 9
+        },
+        {
+          "localized_name": "префикс_имени_файла",
+          "name": "filename_prefix",
+          "type": "STRING",
+          "widget": {
+            "name": "filename_prefix"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "изображение",
+          "name": "image",
+          "type": "PREVIEW_3D",
+          "widget": {
+            "name": "image"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [],
+      "widgets_values": [
+        "3d/head_with_hair",
+        ""
+      ],
+      "widgets_values_named": {
+        "filename_prefix": "3d/head_with_hair",
+        "image": ""
+      }
+    },
+    {
+      "id": 10,
+      "type": "PreviewImage",
+      "pos": [
+        420,
+        20
+      ],
+      "size": [
+        400,
+        290
+      ],
+      "flags": {},
+      "order": 6,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "PreviewImage",
+        "cnr_id": "comfy-core"
+      },
+      "inputs": [
+        {
+          "localized_name": "изображения",
+          "name": "images",
+          "type": "IMAGE",
+          "link": 10
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "изображения",
+          "name": "images",
+          "type": "IMAGE",
+          "links": null
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "PreviewImage",
+      "pos": [
+        -460,
+        830.1210701053608
+      ],
+      "size": [
+        380,
+        300
+      ],
+      "flags": {},
+      "order": 8,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "PreviewImage",
+        "cnr_id": "comfy-core"
+      },
+      "inputs": [
+        {
+          "localized_name": "изображения",
+          "name": "images",
+          "type": "IMAGE",
+          "link": 13
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "изображения",
+          "name": "images",
+          "type": "IMAGE",
+          "links": null
+        }
+      ],
+      "widgets_values": [],
+      "widgets_values_named": {}
+    },
+    {
+      "id": 12,
+      "type": "MarkdownNote",
+      "pos": [
+        -920,
+        -290
+      ],
+      "size": [
+        900,
+        160
+      ],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "properties": {},
+      "inputs": [],
+      "outputs": [],
+      "title": "Как пользоваться",
+      "widgets_values": [
+        "## Голова + причёска из фото\n1. Загрузите портрет в **Load Image** (лицо анфас, волосы хорошо видны).\n2. **GNM Head Fit Image** находит 468 (плотных) лицевых точек MediaPipe, сопоставляет их с поверхностью GNM и подгоняет личность/выражение под лицо на фото (dense_landmarks=True; выключите для быстрой 68-точечной подгонки). Зелёные кружки — точки на фото, красные — проекция GNM. `fit_expression` — подгонять выражение; `expression_strength` — усилить/ослабить; `iters` — итерации оптимизации.\n3. **SAFE-Hair Reconstruct** строит причёску по фото (~40–60 с). `refine` подгоняет пряди под маску волос; `seed = -1` — дефолт чекпоинта.\n4. Голова GNM переводится в мм-пространство шаблона SAFE-Hair (`scale 992`, `translate_y -234.4`, `translate_z -26.9`) и совмещается с волосами во втором **Combine Meshes**.\n5. Результат — `output/3d/head_with_hair_*.glb`; полный OBJ волос сохраняется рядом как `output/safehair_*.obj`."
+      ],
+      "widgets_values_named": {
+        "text": "## Голова + причёска из фото\n1. Загрузите портрет в **Load Image** (лицо анфас, волосы хорошо видны).\n2. **GNM Head Fit Image** находит 68 лицевых точек (MediaPipe) и подгоняет личность и выражение GNM под лицо на фото. Зелёные кружки — точки на фото, красные — проекция GNM. `fit_expression` — подгонять выражение; `expression_strength` — усилить/ослабить; `iters` — итерации оптимизации.\n3. **SAFE-Hair Reconstruct** строит причёску по фото (~40–60 с). `refine` подгоняет пряди под маску волос; `seed = -1` — дефолт чекпоинта.\n4. Голова GNM переводится в мм-пространство шаблона SAFE-Hair (`scale 992`, `translate_y -234.4`, `translate_z -26.9`) и совмещается с волосами во втором **Combine Meshes**.\n5. Результат — `output/3d/head_with_hair_*.glb`; полный OBJ волос сохраняется рядом как `output/safehair_*.obj`."
+      },
+      "color": "#432",
+      "bgcolor": "#653"
+    }
+  ],
+  "links": [
+    [
+      1,
+      1,
+      0,
+      3,
+      0,
+      "IMAGE"
+    ],
+    [
+      2,
+      2,
+      0,
+      3,
+      1,
+      "SAFEHAIR_MODEL"
+    ],
+    [
+      3,
+      4,
+      0,
+      6,
+      0,
+      "GNM_HEAD"
+    ],
+    [
+      4,
+      5,
+      0,
+      6,
+      9,
+      "GNM_PARAMS"
+    ],
+    [
+      5,
+      5,
+      0,
+      6,
+      10,
+      "GNM_PARAMS"
+    ],
+    [
+      6,
+      6,
+      0,
+      7,
+      0,
+      "MESH"
+    ],
+    [
+      7,
+      7,
+      0,
+      8,
+      0,
+      "MESH"
+    ],
+    [
+      9,
+      8,
+      0,
+      9,
+      0,
+      "MESH"
+    ],
+    [
+      10,
+      3,
+      0,
+      10,
+      0,
+      "IMAGE"
+    ],
+    [
+      11,
+      1,
+      0,
+      5,
+      0,
+      "IMAGE"
+    ],
+    [
+      12,
+      4,
+      0,
+      5,
+      1,
+      "GNM_HEAD"
+    ],
+    [
+      13,
+      5,
+      1,
+      13,
+      0,
+      "IMAGE"
+    ],
+    [
+      8,
+      3,
+      1,
+      8,
+      5,
+      "MESH"
+    ]
+  ],
+  "groups": [
+    {
+      "id": 1,
+      "title": "1. Входное фото",
+      "bounding": [
+        -960,
+        0,
+        450,
+        510
+      ],
+      "color": "#3f789e",
+      "flags": {}
+    },
+    {
+      "id": 2,
+      "title": "2. SAFE-Hair — причёска по фото",
+      "bounding": [
+        -500,
+        -120,
+        1360,
+        480
+      ],
+      "color": "#006691",
+      "flags": {}
+    },
+    {
+      "id": 3,
+      "title": "3. GNM Head — голова по фото",
+      "bounding": [
+        -500,
+        370,
+        900,
+        780
+      ],
+      "color": "#b58b2a",
+      "flags": {}
+    },
+    {
+      "id": 4,
+      "title": "4. Совмещение и экспорт",
+      "bounding": [
+        420,
+        370,
+        1451.6923076923072,
+        699.0769230769224
+      ],
+      "color": "#a1309b",
+      "flags": {}
+    }
+  ],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 1.0841281847194484,
+      "offset": [
+        -200.71707977657914,
+        -251.60462594695827
+      ]
+    },
+    "frontendVersion": "1.62.3",
+    "workflowRendererVersion": "LG"
+  },
+  "version": 0.4
+}

@@ -1,0 +1,7 @@
+rtree
+mediapipe
+opencv-python
+transformers
+omegaconf
+trimesh
+scikit-image
