@@ -8,11 +8,12 @@ Custom ComfyUI nodes for generating a GNM parametric head from a photo and recon
   - `GNM Head Load`, `GNM Identity Sample`, `GNM Expression Sample`, `GNM Head Generate`;
   - `GNM Head Fit Image` — MediaPipe 468 landmarks for front/3-4 views, 3DDFA 68-landmark fallback for side profile; shared identity, per-view pose/camera, expression from the front image;
   - `GNM Blend Shape Studio` — real-time interactive 3D preview with GNM expression blend shapes; saves GLB with glTF morph targets (Blender Shape Keys) and separate `GNM_Head` / `SAFE_Hair` objects (`hair_mesh` output exposes the attached hair);
+  - `GNM Generate Brows & Lashes` — procedural brow and upper-eyelash strand meshes from GNM brow/eye landmarks and head surface, in the SAFE-Hair template mm space;
   - `Combine Meshes (MESH)` — aligns GNM head (mm) into the SAFE-Hair template space and merges hair.
 - `custom_nodes/ComfyUI-SAFE-Hair` — SAFE-Hair wrapper (`safehair_nodes.py`) with:
   - strand density controls (`min_occupancy`, `mesh_strands`, `mesh_points`);
-  - full-length strand resampling for MESH/GLB output;
-  - `SAFE-Hair Save Alembic (ABC)` — writes the strand MESH as an Alembic hair-curves cache (`.abc`) via headless Blender;
+  - full-length strand resampling for MESH/GLB output and a `guides` strand output;
+  - `SAFE-Hair Save Alembic (ABC)` — writes hair and optional guide/brow/lash layer MESHes as separate Alembic Curves objects (`SAFE_Hair`, `SAFE_Hair_guides`, `GNM_Brows`, `GNM_Lashes`) via headless Blender;
   - experimental multi-view strand merge in canonical scalp space;
   - profile camera fallback (SCRFD + 3DDFA + face-mask filtering) in `SAFE-Hair/safe_hair/wild.py`.
 - `workflows/`:
@@ -86,13 +87,15 @@ Open the JSON files from `workflows/` in ComfyUI (or copy them to `user/default/
 - Single-view: upload a frontal portrait into `Load Image`.
 - Multi-view: upload frontal, side profile and back photos; the back view is skipped while no face is detected, front and profile are used for GNM identity and multi-view hair merge.
 
-Output: `output/3d/head_with_hair_*.glb` (head + hair mesh), `output/3d/head_with_hair_*.abc` (hair curves for Alembic/game groom pipelines) and `output/safehair_*.obj` (full-resolution strands).
+Output: `output/3d/head_with_hair_*.glb` (head + hair mesh), `output/3d/head_with_hair_*.abc` (hair, guides, brows and lashes curves for Alembic/game groom pipelines) and `output/safehair_*.obj` (full-resolution strands).
 
 ### Alembic hair export
 
-`SAFE-Hair Save Alembic (ABC)` converts the SAFE-Hair strand tube MESH (directly from `SAFE-Hair Reconstruct`, `Attach Hair To Head`, or the `hair_mesh` output of `GNM Blend Shape Studio`) into a `.abc` with one `SAFE_Hair` hair Curves object (`position` + per-point `radius`). It needs Blender 4.3+ installed locally; the exporter runs headless and looks for `blender` in `blender_path`, `BLENDER_PATH`, `PATH`, then standard install folders.
+`SAFE-Hair Save Alembic (ABC)` converts the SAFE-Hair strand tube MESH (directly from `SAFE-Hair Reconstruct`, `Attach Hair To Head`, or the `hair_mesh` output of `GNM Blend Shape Studio`) and optional `guides` / `brows` / `lashes` MESH inputs into a `.abc` with separate Curves objects (`SAFE_Hair`, `SAFE_Hair_guides`, `GNM_Brows`, `GNM_Lashes`; `position` + per-point `radius`). It needs Blender 4.3+ installed locally; the exporter runs headless and looks for `blender` in `blender_path`, `BLENDER_PATH`, `PATH`, then standard install folders.
 
-- `mesh_strands` / `mesh_points` in `SAFE-Hair Reconstruct` control the exported strand count and points per strand.
+- `mesh_strands` / `mesh_points` in `SAFE-Hair Reconstruct` control the exported hair/guide strand count and points per strand.
+- `guides` output of `SAFE-Hair Reconstruct` is a subset of guide strands; attach it with `Attach Hair To Head` before connecting to the exporter.
+- `brows` / `lashes` outputs of `GNM Generate Brows & Lashes` are generated procedurally from GNM landmarks (same base identity/expression and SAFE-Hair alignment as the studio); strand counts and lengths are adjustable.
 - `scale`: `0.001` for meters (default, matches the GLB), `0.1` for centimeters (matches the game `.hair.abc` reference scale), `1.0` for millimeters.
 - `up_axis`: `Y-up` (default) writes standard Y-up Alembic — Blender's Alembic importer brings it upright and aligned with the GLB; `Z-up` writes raw Z-up coordinates like the attached game `.hair.abc` for engines that read Z-up grooms directly.
-- `radius_mm`: default `0.08` mm (real hair); use `0.8` mm to match the preview tube mesh thickness.
+- `radius_mm` controls hair curves and `detail_radius_mm` controls guide/brow/lash curves (default `0.05` mm).

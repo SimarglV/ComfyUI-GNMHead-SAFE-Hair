@@ -503,6 +503,15 @@ def _rot_matrix_deg(rx: float, ry: float, rz: float) -> np.ndarray:
     return Rz @ Ry @ Rx
 
 
+_SAFE_HAIR_ROT = _rot_matrix_deg(4.37, -0.95, -0.36)
+_SAFE_HAIR_SCALE = 1217.2
+_SAFE_HAIR_TRANS = np.array([-1.4, -326.0, -72.2], np.float32)
+
+
+def _to_safe_hair_space(points: np.ndarray) -> np.ndarray:
+    return (np.asarray(points, np.float32) @ _SAFE_HAIR_ROT.T) * _SAFE_HAIR_SCALE + _SAFE_HAIR_TRANS
+
+
 def _vertex_normals(vertices: np.ndarray, faces: np.ndarray) -> np.ndarray:
     tri = vertices[faces]
     fn = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]).astype(np.float64)
@@ -589,6 +598,177 @@ def _write_blendshape_glb(path: str, objects: list[dict]) -> None:
         f.write(json_bytes)
         f.write(struct.pack("<I4s", len(bin_bytes), b"BIN\x00"))
         f.write(bin_bytes)
+
+
+def _sample_polyline(poly: np.ndarray, t: float) -> tuple[np.ndarray, np.ndarray]:
+    seg = np.linalg.norm(poly[1:] - poly[:-1], axis=1)
+    cum = np.concatenate(([0.0], np.cumsum(seg)))
+    target = float(np.clip(t, 0.0, 1.0)) * cum[-1]
+    i = int(np.clip(np.searchsorted(cum, target, side="right") - 1, 0, len(seg) - 1))
+    alpha = float(np.clip((target - cum[i]) / max(seg[i], 1e-9), 0.0, 1.0))
+    pos = poly[i] * (1.0 - alpha) + poly[i + 1] * alpha
+    tangent = (poly[i + 1] - poly[i]) / max(seg[i], 1e-9)
+    return pos.astype(np.float32), tangent.astype(np.float32)
+
+
+def _snap_strand_roots(head_mesh: trimesh.Trimesh, roots: np.ndarray):
+    closest, _, tri_ids = trimesh.proximity.closest_point(head_mesh, np.asarray(roots, np.float64))
+    normals = np.asarray(head_mesh.face_normals[tri_ids], np.float32)
+    normals /= np.linalg.norm(normals, axis=1, keepdims=True) + 1e-9
+    outward = closest - head_mesh.bounds.mean(0)
+    flip = np.einsum("ij,ij->i", normals, outward) < 0.0
+    normals[flip] *= -1.0
+    return closest.astype(np.float32), normals
+
+
+def _gnm_strand_tube_mesh(points: np.ndarray | None, colors: np.ndarray | None, radius_mm: float = 0.8):
+    if points is None or len(points) == 0:
+        return None
+    pts = np.asarray(points, np.float32)
+    S, T, _ = pts.shape
+    d = np.zeros_like(pts)
+    if T > 2:
+        d[:, 1:-1] = pts[:, 2:] - pts[:, :-2]
+    d[:, 0] = pts[:, 1] - pts[:, 0]
+    d[:, -1] = pts[:, -1] - pts[:, -2]
+    d /= np.linalg.norm(d, axis=-1, keepdims=True) + 1e-9
+    ref = np.array([0.0, 1.0, 0.0], np.float32)
+    use_y = np.abs(d @ ref) < 0.9
+    ref_vec = np.where(use_y[:, :, None], ref[None, None, :], np.array([1.0, 0.0, 0.0], np.float32))
+    u = np.cross(d, ref_vec)
+    u /= np.linalg.norm(u, axis=-1, keepdims=True) + 1e-9
+    v = np.cross(d, u)
+    ang = np.array([0.0, 2.0944, 4.1888], np.float32)
+    offs = radius_mm * (np.cos(ang)[None, None, :, None] * u[:, :, None, :]
+                        + np.sin(ang)[None, None, :, None] * v[:, :, None, :])
+    verts = (pts[:, :, None, :] + offs).reshape(S * T * 3, 3)
+    s_idx = np.arange(S, dtype=np.int64)[:, None, None] * (T * 3)
+    ring = np.arange(T - 1, dtype=np.int64)[None, :, None] * 3
+    side = np.arange(3, dtype=np.int64)[None, None, :]
+    f0 = s_idx + ring + side
+    f1 = s_idx + ring + (side + 1) % 3
+    faces = np.stack((f0, f0 + 3, f1 + 3, f0, f1 + 3, f1), axis=-1).reshape(-1, 3)
+    if colors is None:
+        colors = np.full((S, 3), 0.08, np.float32)
+    colors = np.asarray(colors, np.float32).reshape(S, -1)[:, :3]
+    vertex_colors = np.repeat(colors, T * 3, axis=0)
+    return io.Mesh.Type(
+        vertices=torch.from_numpy(np.ascontiguousarray(verts, dtype=np.float32))[None],
+        faces=torch.from_numpy(np.ascontiguousarray(faces, dtype=np.int64))[None],
+        vertex_colors=torch.from_numpy(np.ascontiguousarray(vertex_colors, dtype=np.float32))[None],
+    )
+
+
+def _generate_brows_lashes(gnm: gnm_numpy.GNM, identity=None, expression=None, seed=0, brow_strands=220,
+                           brow_length_mm=7.5, lash_strands=120, lash_length_mm=8.5, radius_mm=0.06):
+    id_vec = (np.asarray(identity["identity"], np.float32)
+              if identity and identity.get("identity") is not None else np.zeros(gnm.identity_dim, np.float32))
+    ex_vec = (np.asarray(expression["expression"], np.float32)
+              if expression and expression.get("expression") is not None else np.zeros(gnm.expression_dim, np.float32))
+    tpl = np.asarray(gnm.template_vertex_positions, np.float32)
+    head_v = _to_safe_hair_space(
+        tpl + np.einsum("i,ivc->vc", id_vec, np.asarray(gnm.vertex_identity_basis, np.float32))
+        + np.einsum("e,evc->vc", ex_vec, np.asarray(gnm.expression_basis, np.float32)))
+    head_f = np.asarray(gnm.triangles, np.int64)
+    head_mesh = trimesh.Trimesh(head_v, head_f, process=False)
+    lm_data = _landmark_data(gnm, "sparse", False)
+    lm_canon = (lm_data["lm_tpl"] + np.einsum("i,ilc->lc", id_vec, lm_data["id_basis"])
+                + np.einsum("e,elc->lc", ex_vec, lm_data["expr_basis"]))
+    lm = _to_safe_hair_space(lm_canon)
+    up = np.array([0.0, 1.0, 0.0], np.float32)
+    rng = np.random.default_rng(int(seed))
+
+    brows = None
+    if brow_strands > 0:
+        guesses, meta = [], []
+        for poly in (lm[[21, 20, 19, 18, 17]], lm[[22, 23, 24, 25, 26]]):  # inner -> outer, both sides
+            for i in range(int(brow_strands)):
+                t = (i + rng.random()) / int(brow_strands)
+                center, tangent = _sample_polyline(poly, t)
+                up_proj = up - tangent * float(up @ tangent)
+                up_proj = up_proj / (np.linalg.norm(up_proj) + 1e-9)
+                band = 4.0 * (0.55 + 0.45 * math.sin(math.pi * t))
+                guesses.append(center + up_proj * float(rng.uniform(-0.5, 0.5) * band))
+                meta.append((t, tangent, up_proj))
+        roots, normals = _snap_strand_roots(head_mesh, np.stack(guesses))
+        strands = []
+        s = np.array([0.0, 0.35, 0.70, 1.0], np.float32)[:, None]
+        lift = np.array([0.0, 0.07, 0.13, 0.18], np.float32)[:, None]
+        for (t, tangent, up_proj), root, normal in zip(meta, roots, normals):
+            flow = tangent * 0.72 + up_proj * (0.45 - 0.30 * t) + normal * 0.22 + rng.normal(0.0, 0.08, 3).astype(np.float32)
+            flow /= np.linalg.norm(flow) + 1e-9
+            length = brow_length_mm * (0.8 + 0.35 * rng.random()) * (0.8 + 0.25 * math.sin(math.pi * t))
+            strands.append(root[None, :] + flow[None, :] * (length * s) + normal[None, :] * (length * lift))
+        brows = np.stack(strands).astype(np.float32)
+
+    lashes = None
+    if lash_strands > 0:
+        guesses, meta = [], []
+        for poly in (lm[[39, 38, 37, 36]], lm[[42, 43, 44, 45]]):  # upper eyelid inner -> outer
+            for i in range(int(lash_strands)):
+                t = (i + rng.random()) / int(lash_strands)
+                center, tangent = _sample_polyline(poly, t)
+                up_proj = up - tangent * float(up @ tangent)
+                up_proj = up_proj / (np.linalg.norm(up_proj) + 1e-9)
+                guesses.append(center)
+                meta.append((t, tangent, up_proj))
+        roots, normals = _snap_strand_roots(head_mesh, np.stack(guesses))
+        strands = []
+        s = np.array([0.0, 0.22, 0.46, 0.72, 1.0], np.float32)[:, None]
+        curl = np.array([0.0, 0.05, 0.16, 0.34, 0.58], np.float32)[:, None]
+        for (t, tangent, up_proj), root, normal in zip(meta, roots, normals):
+            flow = normal * 0.72 + up_proj * 0.48 + tangent * (0.15 + 0.35 * t) + rng.normal(0.0, 0.05, 3).astype(np.float32)
+            flow /= np.linalg.norm(flow) + 1e-9
+            length = lash_length_mm * (0.55 + 0.55 * t) * (0.85 + 0.30 * rng.random())
+            strands.append(root[None, :] + flow[None, :] * (length * s) + up_proj[None, :] * (length * curl))
+        lashes = np.stack(strands).astype(np.float32)
+
+    brows_mesh = _gnm_strand_tube_mesh(
+        brows, np.tile(np.array([0.10, 0.065, 0.04], np.float32), (len(brows), 1)) if brows is not None else None, radius_mm)
+    lashes_mesh = _gnm_strand_tube_mesh(
+        lashes, np.tile(np.array([0.015, 0.012, 0.010], np.float32), (len(lashes), 1)) if lashes is not None else None, radius_mm)
+    return brows_mesh, lashes_mesh
+
+
+class GNMGenerateBrowsLashes(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="GNMGenerateBrowsLashes",
+            display_name="GNM Generate Brows & Lashes",
+            category=CATEGORY,
+            description="Generate procedural eyebrow and upper-eyelash strand meshes from GNM landmarks and head surface, in the same SAFE-Hair template mm space as GNM Blend Shape Studio.",
+            search_aliases=["gnm", "brows", "eyebrows", "lashes", "eyelashes", "groom"],
+            inputs=[
+                GNM_HEAD.Input("gnm", tooltip="Загруженная модель GNM Head из ноды GNM Head Load."),
+                GNM_PARAMS.Input("identity", optional=True, tooltip="Коэффициенты личности (выход GNM Head Fit Image / GNM Identity Sample); пусто — шаблон."),
+                GNM_PARAMS.Input("expression", optional=True, tooltip="Базовое выражение (выход GNM Head Fit Image / GNM Expression Sample); пусто — нейтральное."),
+                io.Int.Input("seed", default=0, min=0, max=2147483647,
+                             tooltip="Зерно разброса прядей; одинаковый seed даёт одинаковые брови и ресницы."),
+                io.Int.Input("brow_strands", default=220, min=0, max=1000, step=10,
+                             tooltip="Количество прядей бровей на сторону; 0 — отключить брови."),
+                io.Float.Input("brow_length_mm", default=7.5, min=1.0, max=30.0, step=0.5,
+                               tooltip="Длина прядей бровей в мм (до изгиба)."),
+                io.Int.Input("lash_strands", default=120, min=0, max=1000, step=10,
+                             tooltip="Количество ресниц на верхнее веко; 0 — отключить ресницы."),
+                io.Float.Input("lash_length_mm", default=8.5, min=1.0, max=30.0, step=0.5,
+                               tooltip="Максимальная длина ресниц в мм (у внешнего уголка глаза)."),
+                io.Float.Input("radius_mm", default=0.06, min=0.01, max=2.0, step=0.01,
+                               tooltip="Радиус трубок прядей в mm-пространстве SAFE-Hair (для MESH/GLB; в .abc радиус задаётся в SAFE-Hair Save Alembic)."),
+            ],
+            outputs=[
+                io.Mesh.Output(display_name="brows", tooltip="Трубки прядей бровей в мм-пространстве SAFE-Hair; подключаются к SAFE-Hair Save Alembic (вход brows)."),
+                io.Mesh.Output(display_name="lashes", tooltip="Трубки ресниц верхних век в мм-пространстве SAFE-Hair; подключаются к SAFE-Hair Save Alembic (вход lashes)."),
+            ],
+        )
+
+    @classmethod
+    def execute(cls, gnm, identity=None, expression=None, seed=0, brow_strands=220, brow_length_mm=7.5,
+                lash_strands=120, lash_length_mm=8.5, radius_mm=0.06):
+        brows, lashes = _generate_brows_lashes(
+            gnm, identity, expression, seed, int(brow_strands), float(brow_length_mm),
+            int(lash_strands), float(lash_length_mm), float(radius_mm))
+        return io.NodeOutput(brows, lashes)
 
 
 def _euler_deg(yaw: float, pitch: float, roll: float) -> np.ndarray:
@@ -809,13 +989,10 @@ class GNMBlendShapeStudio(io.ComfyNode):
         expr_basis = np.asarray(gnm.expression_basis, np.float32)
         head_v = tpl + np.einsum("i,ivc->vc", id_vec, id_basis) + np.einsum("e,evc->vc", ex_vec, expr_basis)
         head_f = np.asarray(gnm.triangles, np.int64)
-        R = _rot_matrix_deg(4.37, -0.95, -0.36)
-        scale = 1217.2
-        trans = np.array([-1.4, -326.0, -72.2], np.float32)
-        head_v = (head_v @ R.T) * scale + trans
+        head_v = _to_safe_hair_space(head_v)
         target_names = [name for name, _ in _BLEND_SHAPES]
         target_vecs = _blend_target_vectors()
-        deltas_mm = [((np.einsum("e,evc->vc", tv, expr_basis) @ R.T) * scale).astype(np.float32) for tv in target_vecs]
+        deltas_mm = [((np.einsum("e,evc->vc", tv, expr_basis) @ _SAFE_HAIR_ROT.T) * _SAFE_HAIR_SCALE).astype(np.float32) for tv in target_vecs]
         w = [float(weights.get(name, 0.0)) for name in target_names]
 
         if hair is not None:

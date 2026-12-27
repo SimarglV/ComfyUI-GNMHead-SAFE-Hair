@@ -1,8 +1,8 @@
 {
   "id": "010a79d9-24bf-4fca-8eb1-9a233a166f45",
   "revision": 0,
-  "last_node_id": 17,
-  "last_link_id": 21,
+  "last_node_id": 19,
+  "last_link_id": 29,
   "nodes": [
     {
       "id": 1,
@@ -265,6 +265,14 @@
           "name": "obj",
           "type": "FILE_3D_OBJ",
           "links": []
+        },
+        {
+          "localized_name": "guides",
+          "name": "guides",
+          "type": "MESH",
+          "links": [
+            23
+          ]
         }
       ],
       "widgets_values": [
@@ -325,7 +333,8 @@
           "type": "GNM_HEAD",
           "links": [
             3,
-            12
+            12,
+            25
           ]
         }
       ],
@@ -433,7 +442,9 @@
           "type": "GNM_PARAMS",
           "links": [
             4,
-            5
+            5,
+            26,
+            27
           ]
         },
         {
@@ -711,7 +722,8 @@
           "type": "MESH",
           "links": [
             7,
-            18
+            18,
+            22
           ]
         }
       ],
@@ -1108,10 +1120,10 @@
       "outputs": [],
       "title": "Как пользоваться (multi-view)",
       "widgets_values": [
-        "## Голова + причёска из нескольких ракурсов (экспериментально)\\n1. Загрузите портрет анфас в верхний **Load Image**, боковой и задний ракурсы — в нижние два. Если боковой/задний не нужны — отключите связи или просто не загружайте их (лучше открыть обычный одноракурсный workflow).\\n2. **GNM Head Fit Image**: личность оптимизируется общая по всем ракурсам, поза/камера — своя для каждого; выражение лица берётся только с фронтального изображения. Если на доп. ракурсе лицо не найдено, он пропускается.\\n3. **SAFE-Hair Reconstruct**: каждый ракурс реконструируется отдельно; пряди объединяются в каноническом мм-пространстве шаблона по фолликулам — для каждого корня выбирается видимый ракурс с максимальной вероятностью. Невидимые со всех ракурсов зоны берутся из фронтальной реконструкции. Режим экспериментальный.\\n4. **Combine Meshes** масштабирует голову GNM в мм-пространство шаблона SAFE-Hair (`scale 1217.2`, `translate (-1.4, -326, -72.2)`, `rotate (4.37, -0.95, -0.36)`) и совмещает с волосами; **Save 3D Model** пишет output/3d/head_with_hair_*.glb. Полный OBJ волос — output/safehair_*.obj.\n5. **Attach Hair To Head** притягивает корни прядей к поверхности головы и плавно подгибает ближние участки прядей; сама голова не деформируется.\n6. **SAFE-Hair Save Alembic (ABC)** сохраняет привязанные волосы (выход hair_mesh у Blend Shape Studio или Attach Hair To Head) как Alembic Curves в `output/3d/*.abc` (нужен Blender 4.3+). `scale=0.001` — метры, `0.1` — сантиметры; `up_axis=Y-up` — стандартный Alembic (в Blender импортируется вертикально, совпадает с GLB), `Z-up` — как в игровом `.hair.abc` (Z вверх в самом файле). Разрешение прядей задаётся `mesh_strands` / `mesh_points` в SAFE-Hair Reconstruct."
+        "## Голова + причёска из нескольких ракурсов (экспериментально)\\n1. Загрузите портрет анфас в верхний **Load Image**, боковой и задний ракурсы — в нижние два. Если боковой/задний не нужны — отключите связи или просто не загружайте их (лучше открыть обычный одноракурсный workflow).\\n2. **GNM Head Fit Image**: личность оптимизируется общая по всем ракурсам, поза/камера — своя для каждого; выражение лица берётся только с фронтального изображения. Если на доп. ракурсе лицо не найдено, он пропускается.\\n3. **SAFE-Hair Reconstruct**: каждый ракурс реконструируется отдельно; пряди объединяются в каноническом мм-пространстве шаблона по фолликулам — для каждого корня выбирается видимый ракурс с максимальной вероятностью. Невидимые со всех ракурсов зоны берутся из фронтальной реконструкции. Режим экспериментальный.\\n4. **Combine Meshes** масштабирует голову GNM в мм-пространство шаблона SAFE-Hair (`scale 1217.2`, `translate (-1.4, -326, -72.2)`, `rotate (4.37, -0.95, -0.36)`) и совмещает с волосами; **Save 3D Model** пишет output/3d/head_with_hair_*.glb. Полный OBJ волос — output/safehair_*.obj.\n5. **Attach Hair To Head** притягивает корни прядей к поверхности головы и плавно подгибает ближние участки прядей; сама голова не деформируется.\n6. **SAFE-Hair Save Alembic (ABC)** сохраняет привязанные волосы (выход hair_mesh у Blend Shape Studio или Attach Hair To Head), guide-пряди и процедурные брови/ресницы (GNM Generate Brows & Lashes) отдельными Alembic Curves: `SAFE_Hair`, `SAFE_Hair_guides`, `GNM_Brows`, `GNM_Lashes` в `output/3d/*.abc` (нужен Blender 4.3+). `scale=0.001` — метры, `0.1` — сантиметры; `up_axis=Y-up` — стандартный Alembic (в Blender импортируется вертикально, совпадает с GLB), `Z-up` — как в игровом `.hair.abc` (Z вверх в самом файле). Разрешение прядей задаётся `mesh_strands` / `mesh_points` в SAFE-Hair Reconstruct."
       ],
       "widgets_values_named": {
-        "text": "## Голова + причёска из нескольких ракурсов (экспериментально)\\n1. Загрузите портрет анфас в верхний **Load Image**, боковой и задний ракурсы — в нижние два. Если боковой/задний не нужны — отключите связи или просто не загружайте их (лучше открыть обычный одноракурсный workflow).\\n2. **GNM Head Fit Image**: личность оптимизируется общая по всем ракурсам, поза/камера — своя для каждого; выражение лица берётся только с фронтального изображения. Если на доп. ракурсе лицо не найдено, он пропускается.\\n3. **SAFE-Hair Reconstruct**: каждый ракурс реконструируется отдельно; пряди объединяются в каноническом мм-пространстве шаблона по фолликулам — для каждого корня выбирается видимый ракурс с максимальной вероятностью. Невидимые со всех ракурсов зоны берутся из фронтальной реконструкции. Режим экспериментальный.\\n4. **Combine Meshes** масштабирует голову GNM в мм-пространство шаблона SAFE-Hair (`scale 1217.2`, `translate (-1.4, -326, -72.2)`, `rotate (4.37, -0.95, -0.36)`) и совмещает с волосами; **Save 3D Model** пишет output/3d/head_with_hair_*.glb. Полный OBJ волос — output/safehair_*.obj.\n5. **Attach Hair To Head** притягивает корни прядей к поверхности головы и плавно подгибает ближние участки прядей; сама голова не деформируется.\n6. **SAFE-Hair Save Alembic (ABC)** сохраняет привязанные волосы (выход hair_mesh у Blend Shape Studio или Attach Hair To Head) как Alembic Curves в `output/3d/*.abc` (нужен Blender 4.3+). `scale=0.001` — метры, `0.1` — сантиметры; `up_axis=Y-up` — стандартный Alembic (в Blender импортируется вертикально, совпадает с GLB), `Z-up` — как в игровом `.hair.abc` (Z вверх в самом файле). Разрешение прядей задаётся `mesh_strands` / `mesh_points` в SAFE-Hair Reconstruct."
+        "text": "## Голова + причёска из нескольких ракурсов (экспериментально)\\n1. Загрузите портрет анфас в верхний **Load Image**, боковой и задний ракурсы — в нижние два. Если боковой/задний не нужны — отключите связи или просто не загружайте их (лучше открыть обычный одноракурсный workflow).\\n2. **GNM Head Fit Image**: личность оптимизируется общая по всем ракурсам, поза/камера — своя для каждого; выражение лица берётся только с фронтального изображения. Если на доп. ракурсе лицо не найдено, он пропускается.\\n3. **SAFE-Hair Reconstruct**: каждый ракурс реконструируется отдельно; пряди объединяются в каноническом мм-пространстве шаблона по фолликулам — для каждого корня выбирается видимый ракурс с максимальной вероятностью. Невидимые со всех ракурсов зоны берутся из фронтальной реконструкции. Режим экспериментальный.\\n4. **Combine Meshes** масштабирует голову GNM в мм-пространство шаблона SAFE-Hair (`scale 1217.2`, `translate (-1.4, -326, -72.2)`, `rotate (4.37, -0.95, -0.36)`) и совмещает с волосами; **Save 3D Model** пишет output/3d/head_with_hair_*.glb. Полный OBJ волос — output/safehair_*.obj.\n5. **Attach Hair To Head** притягивает корни прядей к поверхности головы и плавно подгибает ближние участки прядей; сама голова не деформируется.\n6. **SAFE-Hair Save Alembic (ABC)** сохраняет привязанные волосы (выход hair_mesh у Blend Shape Studio или Attach Hair To Head), guide-пряди и процедурные брови/ресницы (GNM Generate Brows & Lashes) отдельными Alembic Curves: `SAFE_Hair`, `SAFE_Hair_guides`, `GNM_Brows`, `GNM_Lashes` в `output/3d/*.abc` (нужен Blender 4.3+). `scale=0.001` — метры, `0.1` — сантиметры; `up_axis=Y-up` — стандартный Alembic (в Blender импортируется вертикально, совпадает с GLB), `Z-up` — как в игровом `.hair.abc` (Z вверх в самом файле). Разрешение прядей задаётся `mesh_strands` / `mesh_points` в SAFE-Hair Reconstruct."
       },
       "color": "#432",
       "bgcolor": "#653"
@@ -1284,7 +1296,7 @@
       ],
       "size": [
         360,
-        190
+        300
       ],
       "flags": {},
       "order": 14,
@@ -1318,6 +1330,15 @@
           "link": null
         },
         {
+          "localized_name": "detail_radius_mm",
+          "name": "detail_radius_mm",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "detail_radius_mm"
+          }
+        },
+        {
           "localized_name": "scale",
           "name": "scale",
           "type": "FLOAT",
@@ -1343,6 +1364,24 @@
             "name": "blender_path"
           },
           "link": null
+        },
+        {
+          "localized_name": "guides",
+          "name": "guides",
+          "type": "MESH",
+          "link": 24
+        },
+        {
+          "localized_name": "brows",
+          "name": "brows",
+          "type": "MESH",
+          "link": 28
+        },
+        {
+          "localized_name": "lashes",
+          "name": "lashes",
+          "type": "MESH",
+          "link": 29
         }
       ],
       "outputs": [
@@ -1356,6 +1395,7 @@
       "widgets_values": [
         "3d/head_with_hair_multiview",
         0.08,
+        0.05,
         0.001,
         "Y-up",
         ""
@@ -1363,9 +1403,206 @@
       "widgets_values_named": {
         "filename_prefix": "3d/head_with_hair_multiview",
         "radius_mm": 0.08,
+        "detail_radius_mm": 0.05,
         "scale": 0.001,
         "up_axis": "Y-up",
         "blender_path": ""
+      }
+    },
+    {
+      "id": 18,
+      "type": "AttachHairToHead",
+      "pos": [
+        440,
+        700
+      ],
+      "size": [
+        360,
+        190
+      ],
+      "flags": {},
+      "order": 15,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "AttachHairToHead"
+      },
+      "inputs": [
+        {
+          "localized_name": "head",
+          "name": "head",
+          "type": "MESH",
+          "link": 22
+        },
+        {
+          "localized_name": "hair",
+          "name": "hair",
+          "type": "MESH",
+          "link": 23
+        },
+        {
+          "localized_name": "pull_length",
+          "name": "pull_length",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "pull_length"
+          }
+        },
+        {
+          "localized_name": "strength",
+          "name": "strength",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "strength"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "MESH",
+          "name": "MESH",
+          "type": "MESH",
+          "links": [
+            24
+          ]
+        }
+      ],
+      "widgets_values": [
+        25.0,
+        1.0
+      ],
+      "widgets_values_named": {
+        "pull_length": 25,
+        "strength": 1
+      }
+    },
+    {
+      "id": 19,
+      "type": "GNMGenerateBrowsLashes",
+      "pos": [
+        840,
+        700
+      ],
+      "size": [
+        380,
+        340
+      ],
+      "flags": {},
+      "order": 16,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "GNMGenerateBrowsLashes"
+      },
+      "inputs": [
+        {
+          "localized_name": "gnm",
+          "name": "gnm",
+          "type": "GNM_HEAD",
+          "link": 25
+        },
+        {
+          "localized_name": "seed",
+          "name": "seed",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "seed"
+          }
+        },
+        {
+          "localized_name": "brow_strands",
+          "name": "brow_strands",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "brow_strands"
+          }
+        },
+        {
+          "localized_name": "brow_length_mm",
+          "name": "brow_length_mm",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "brow_length_mm"
+          }
+        },
+        {
+          "localized_name": "lash_strands",
+          "name": "lash_strands",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "lash_strands"
+          }
+        },
+        {
+          "localized_name": "lash_length_mm",
+          "name": "lash_length_mm",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "lash_length_mm"
+          }
+        },
+        {
+          "localized_name": "radius_mm",
+          "name": "radius_mm",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "radius_mm"
+          }
+        },
+        {
+          "localized_name": "identity",
+          "name": "identity",
+          "type": "GNM_PARAMS",
+          "link": 26
+        },
+        {
+          "localized_name": "expression",
+          "name": "expression",
+          "type": "GNM_PARAMS",
+          "link": 27
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "brows",
+          "name": "brows",
+          "type": "MESH",
+          "links": [
+            28
+          ]
+        },
+        {
+          "localized_name": "lashes",
+          "name": "lashes",
+          "type": "MESH",
+          "links": [
+            29
+          ]
+        }
+      ],
+      "widgets_values": [
+        0,
+        "fixed",
+        220,
+        7.5,
+        120,
+        8.5,
+        0.06
+      ],
+      "widgets_values_named": {
+        "seed": 0,
+        "control_after_generate": "fixed",
+        "brow_strands": 220,
+        "brow_length_mm": 7.5,
+        "lash_strands": 120,
+        "lash_length_mm": 8.5,
+        "radius_mm": 0.06
       }
     }
   ],
@@ -1529,6 +1766,70 @@
       17,
       0,
       "MESH"
+    ],
+    [
+      22,
+      7,
+      0,
+      18,
+      0,
+      "MESH"
+    ],
+    [
+      23,
+      3,
+      3,
+      18,
+      1,
+      "MESH"
+    ],
+    [
+      24,
+      18,
+      0,
+      17,
+      7,
+      "MESH"
+    ],
+    [
+      25,
+      4,
+      0,
+      19,
+      0,
+      "GNM_HEAD"
+    ],
+    [
+      26,
+      5,
+      0,
+      19,
+      7,
+      "GNM_PARAMS"
+    ],
+    [
+      27,
+      5,
+      0,
+      19,
+      8,
+      "GNM_PARAMS"
+    ],
+    [
+      28,
+      19,
+      0,
+      17,
+      8,
+      "MESH"
+    ],
+    [
+      29,
+      19,
+      1,
+      17,
+      9,
+      "MESH"
     ]
   ],
   "groups": [
@@ -1575,7 +1876,7 @@
         420,
         370,
         1640,
-        679.8219961856325
+        690
       ],
       "color": "#a1309b",
       "flags": {}

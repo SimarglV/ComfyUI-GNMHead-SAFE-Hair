@@ -254,12 +254,18 @@ def _resample_pts_colors(pts, colors, n):
     return interp(pts), interp(colors)
 
 
+def _select_strand_indices(count, max_strands, device):
+    if max_strands > 0 and count > max_strands:
+        return torch.linspace(0, count - 1, max_strands, device=device).round().long()
+    return torch.arange(count, device=device)
+
+
 def strand_tube_mesh(pts, colors, max_strands=10000, max_points=16, radius=0.8):
     # pts: (N, T, 3) in canonical mm, y up. Build a low-poly tube per strand for the MESH preview output.
     pts = torch.as_tensor(pts, dtype=torch.float32)
     T = max_points
-    if max_strands > 0 and pts.shape[0] > max_strands:
-        idx = torch.linspace(0, pts.shape[0] - 1, max_strands, device=pts.device).round().long()
+    idx = _select_strand_indices(pts.shape[0], max_strands, pts.device)
+    if len(idx) != pts.shape[0]:
         pts = pts[idx]
         if colors is not None:
             colors = colors[idx]
@@ -329,6 +335,7 @@ class SAFEHairReconstruct(io.ComfyNode):
                 io.Image.Output(display_name="preview"),
                 io.Mesh.Output(display_name="mesh"),
                 io.File3DOBJ.Output(display_name="obj"),
+                io.Mesh.Output(display_name="guides", tooltip="Guide-пряди (подмножество mesh-прядей SAFE-Hair) для Attach Hair To Head и Alembic."),
             ],
         )
 
@@ -348,7 +355,7 @@ class SAFEHairReconstruct(io.ComfyNode):
         from safe_hair.refine import Target, Torso, refine
         from safe_hair.wild import camera, reframe
         from safe_hair.appearance import estimate_hair_colors
-        from safe_hair.export import export_asset
+        from safe_hair.export import build_guide_families, export_asset, strand_features
         import trimesh
 
         model, cfg, bank = safehair["model"], safehair["cfg"], safehair["bank"]
@@ -486,8 +493,23 @@ class SAFEHairReconstruct(io.ComfyNode):
         preview(model, rc, p["img"], overlay, raw_pts, pts, cam_in, prev_path)
         prev = torch.from_numpy(np.asarray(Image.open(prev_path).convert("RGB"))).float().unsqueeze(0) / 255.0
 
-        mesh = strand_tube_mesh(pts.cpu().numpy(), colors.cpu().numpy(), max_strands=int(mesh_strands), max_points=int(mesh_points))
-        return io.NodeOutput(prev, mesh, Types.File3D(files["obj"]))
+        max_strands = int(mesh_strands)
+        max_points = int(mesh_points)
+        mesh = strand_tube_mesh(pts.cpu().numpy(), colors.cpu().numpy(), max_strands=max_strands, max_points=max_points)
+        guide_mesh = None
+        n_guides = int(cfg.infer.n_guides)
+        if n_guides > 0:
+            family = build_guide_families(
+                uv.detach().float().cpu(), strand_features(pts.detach().float().cpu()), n_guides,
+                float(cfg.infer.guide_alpha), float(cfg.infer.guide_beta))
+            selected = _select_strand_indices(pts.shape[0], max_strands, pts.device).cpu().numpy()
+            guide_ids = family["guides"].numpy()
+            guide_mask = np.isin(selected, guide_ids)
+            if guide_mask.any():
+                guide_sel = torch.from_numpy(selected[guide_mask]).to(pts.device)
+                guide_mesh = strand_tube_mesh(pts[guide_sel].cpu().numpy(), colors[guide_sel].cpu().numpy(),
+                                              max_strands=0, max_points=max_points)
+        return io.NodeOutput(prev, mesh, Types.File3D(files["obj"]), guide_mesh)
 
 
 def _find_blender(blender_path):
@@ -542,34 +564,48 @@ class SAFEHairSaveAlembic(io.ComfyNode):
             node_id="SAFEHairSaveAlembic",
             display_name="SAFE-Hair Save Alembic (ABC)",
             category="SAFE-Hair",
-            description="Write the SAFE-Hair strand MESH as an Alembic (.abc) hair-curves cache via headless Blender: one hair Curves object with strand positions and radius.",
-            search_aliases=["alembic", "abc", "hair", "groom", "curves", "export"],
+            description="Write hair and optional guide/brow/lash strand MESHes as Alembic (.abc) Curves objects via headless Blender.",
+            search_aliases=["alembic", "abc", "hair", "groom", "curves", "export", "guides", "brows", "lashes"],
             is_output_node=True,
             inputs=[
                 io.Mesh.Input("hair", tooltip="MESH волос из SAFE-Hair Reconstruct или Attach Hair To Head (трубки прядей). Не подавайте объединённый меш голова+волосы."),
                 io.String.Input("filename_prefix", default="3d/safehair", tooltip="Префикс пути .abc в папке output (например 3d/head_hair)."),
                 io.Float.Input("radius_mm", default=0.08, min=0.0, max=100.0, step=0.01,
-                               tooltip="Радиус кривой волоса в мм (0.08 мм — реальная толщина волоса; 0.8 мм — как у трубок MESH)."),
+                               tooltip="Радиус кривых волос (SAFE_Hair) в мм (0.08 мм — реальная толщина волоса; 0.8 мм — как у трубок MESH)."),
+                io.Float.Input("detail_radius_mm", default=0.05, min=0.0, max=100.0, step=0.01,
+                               tooltip="Радиус кривых для guides / brows / lashes в мм."),
                 io.Float.Input("scale", default=0.001, min=0.000001, max=1000.0, step=0.001,
                                tooltip="Масштаб из миллиметров в единицы файла: 0.001 — метры (Blender), 0.1 — сантиметры (как в игровом .hair.abc), 1.0 — миллиметры."),
                 io.Combo.Input("up_axis", options=["Y-up", "Z-up"], default="Y-up",
                                tooltip="Оси координат в самом .abc: Y-up — стандартный Alembic (импорт в Blender совпадает с GLB); Z-up — как в приложенном игровом .hair.abc (Z вверх в файле, для движков с Z-up)."),
                 io.String.Input("blender_path", default="",
                                 tooltip="Путь к blender.exe (Blender 4.3+). Пусто — автоопределение: BLENDER_PATH, PATH, стандартные папки установки."),
+                io.Mesh.Input("guides", optional=True, tooltip="Опционально: MESH guide-прядей (выход guides у SAFE-Hair Reconstruct, привязанный через Attach Hair To Head). Сохраняется объектом SAFE_Hair_guides."),
+                io.Mesh.Input("brows", optional=True, tooltip="Опционально: MESH бровей (выход brows у GNM Generate Brows & Lashes). Сохраняется объектом GNM_Brows."),
+                io.Mesh.Input("lashes", optional=True, tooltip="Опционально: MESH ресниц (выход lashes у GNM Generate Brows & Lashes). Сохраняется объектом GNM_Lashes."),
             ],
             outputs=[io.String.Output(display_name="abc_path", tooltip="Абсолютный путь к сохранённому .abc файлу.")],
         )
 
     @classmethod
-    def execute(cls, hair, filename_prefix="3d/safehair", radius_mm=0.08, scale=0.001, up_axis="Y-up", blender_path=""):
-        abc_points = _hair_tube_strands(hair) * float(scale)
-        if up_axis == "Z-up":
-            abc_points = np.stack([abc_points[..., 0], -abc_points[..., 2], abc_points[..., 1]], axis=-1)
-        # Blender's Alembic exporter writes Z-up Blender points as Y-up: (x, y, z) -> (x, z, -y).
-        points = np.ascontiguousarray(
-            np.stack([abc_points[..., 0], -abc_points[..., 2], abc_points[..., 1]], axis=-1), dtype=np.float32)
-        radii = np.full(points.shape[:2], max(float(radius_mm), 0.0) * float(scale), dtype=np.float32)
-        strands, strand_points = points.shape[:2]
+    def execute(cls, hair, filename_prefix="3d/safehair", radius_mm=0.08, detail_radius_mm=0.05, scale=0.001,
+                up_axis="Y-up", blender_path="", guides=None, brows=None, lashes=None):
+        layers = [("SAFE_Hair", hair, radius_mm), ("SAFE_Hair_guides", guides, detail_radius_mm),
+                  ("GNM_Brows", brows, detail_radius_mm), ("GNM_Lashes", lashes, detail_radius_mm)]
+        layers = [(name, mesh, radius) for name, mesh, radius in layers if mesh is not None]
+        arrays = {"names": np.array([name for name, _, _ in layers])}
+        sizes = []
+        for i, (name, mesh, radius) in enumerate(layers):
+            abc_points = _hair_tube_strands(mesh) * float(scale)
+            if up_axis == "Z-up":
+                abc_points = np.stack([abc_points[..., 0], -abc_points[..., 2], abc_points[..., 1]], axis=-1)
+            # Blender's Alembic exporter writes Z-up Blender points as Y-up: (x, y, z) -> (x, z, -y).
+            points = np.ascontiguousarray(
+                np.stack([abc_points[..., 0], -abc_points[..., 2], abc_points[..., 1]], axis=-1), dtype=np.float32)
+            radii = np.full(points.shape[:2], max(float(radius), 0.0) * float(scale), dtype=np.float32)
+            arrays[f"points_{i}"] = points
+            arrays[f"radii_{i}"] = radii
+            sizes.append(f"{name}: {points.shape[0]}x{points.shape[1]}")
 
         full_output_folder, filename, counter, subfolder, _ = folder_paths.get_save_image_path(
             filename_prefix, folder_paths.get_output_directory())
@@ -580,10 +616,10 @@ class SAFEHairSaveAlembic(io.ComfyNode):
 
         with tempfile.TemporaryDirectory(prefix="safehair_abc_") as tmp:
             data_path = os.path.join(tmp, "hair.npz")
-            np.savez(data_path, points=points, radii=radii)
+            np.savez(data_path, **arrays)
             cmd = [
                 blender, "--background", "--factory-startup", "--python-exit-code", "1",
-                "--python", _BLENDER_EXPORT_SCRIPT, "--", data_path, out_path, "SAFE_Hair",
+                "--python", _BLENDER_EXPORT_SCRIPT, "--", data_path, out_path,
             ]
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             try:
@@ -599,7 +635,7 @@ class SAFEHairSaveAlembic(io.ComfyNode):
             log = "\n".join((proc.stdout + "\n" + proc.stderr).strip().splitlines()[-15:])
             raise RuntimeError(f"Blender Alembic export failed (exit {proc.returncode}):\n{log}")
 
-        return io.NodeOutput(out_path, ui=ui.PreviewText(f"Saved {out_file} ({strands} strands x {strand_points} points)"))
+        return io.NodeOutput(out_path, ui=ui.PreviewText(f"Saved {out_file} ({', '.join(sizes)})"))
 
 
 class SAFEHairExtension(ComfyExtension):
