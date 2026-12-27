@@ -1,4 +1,6 @@
-from .nodes import AttachHairToHead, GNMExpressionSample, GNMHeadFitImage, GNMHeadGenerate, GNMHeadLoad, GNMIdentitySample, MeshCombine
+from .nodes import AttachHairToHead, GNMBlendShapeStudio, GNMExpressionSample, GNMHeadFitImage, GNMHeadGenerate, GNMHeadLoad, GNMIdentitySample, MeshCombine
+
+WEB_DIRECTORY = "./web"
 
 NODE_CLASS_MAPPINGS = {
     "GNMHeadLoad": GNMHeadLoad,
@@ -7,6 +9,7 @@ NODE_CLASS_MAPPINGS = {
     "GNMExpressionSample": GNMExpressionSample,
     "GNMIdentitySample": GNMIdentitySample,
     "AttachHairToHead": AttachHairToHead,
+    "GNMBlendShapeStudio": GNMBlendShapeStudio,
     "MeshCombine": MeshCombine,
 }
 
@@ -17,5 +20,6 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "GNMExpressionSample": "GNM Expression Sample",
     "GNMIdentitySample": "GNM Identity Sample",
     "AttachHairToHead": "Attach Hair To Head",
+    "GNMBlendShapeStudio": "GNM Blend Shape Studio",
     "MeshCombine": "Combine Meshes (MESH)",
 }

@@ -6,9 +6,11 @@ Sample -> GNM Head Generate (MESH for the mesh-processing nodes).
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import os
+import struct
 
 import cv2
 import mediapipe as mp
@@ -22,7 +24,7 @@ from mediapipe.tasks.python import vision
 
 import folder_paths
 import comfy.model_management
-from comfy_api.latest import io
+from comfy_api.latest import io, ui
 
 from gnm.shape import gnm_common, gnm_landmarks, gnm_numpy, gnm_pytorch, semantic_sampler
 
@@ -448,6 +450,112 @@ def _join_previews(canvases: list[np.ndarray]) -> torch.Tensor:
     return torch.from_numpy(out).float().unsqueeze(0) / 255.0
 
 
+_BLEND_SHAPES = [
+    ("eyes_close", "SQUINT"),
+    ("wink_left", "WINK_LEFT"),
+    ("wink_right", "WINK_RIGHT"),
+    ("mouth_open", "SURPRISE"),
+    ("smile", "SMILE_WIDE"),
+    ("pucker", "PUCKER"),
+    ("snarl", "SNARL"),
+]
+_BLEND_TARGET_CACHE = {}
+
+
+def _blend_target_vectors() -> list[np.ndarray]:
+    if not _BLEND_TARGET_CACHE:
+        sampler = _expression_sampler()
+        for _, label in _BLEND_SHAPES:
+            vec = sampler.sample_expression(
+                semantic_sampler.Expression[label], num_samples=1, rng=np.random.default_rng(0)
+            )[0]
+            _BLEND_TARGET_CACHE[label] = np.asarray(vec, np.float32)
+    return [_BLEND_TARGET_CACHE[label] for _, label in _BLEND_SHAPES]
+
+
+def _rot_matrix_deg(rx: float, ry: float, rz: float) -> np.ndarray:
+    x, y, z = (math.radians(v) for v in (rx, ry, rz))
+    Rx = np.array([[1, 0, 0], [0, math.cos(x), -math.sin(x)], [0, math.sin(x), math.cos(x)]], np.float32)
+    Ry = np.array([[math.cos(y), 0, math.sin(y)], [0, 1, 0], [-math.sin(y), 0, math.cos(y)]], np.float32)
+    Rz = np.array([[math.cos(z), -math.sin(z), 0], [math.sin(z), math.cos(z), 0], [0, 0, 1]], np.float32)
+    return Rz @ Ry @ Rx
+
+
+def _vertex_normals(vertices: np.ndarray, faces: np.ndarray) -> np.ndarray:
+    tri = vertices[faces]
+    fn = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]).astype(np.float64)
+    out = np.zeros_like(vertices, dtype=np.float64)
+    flat = faces.reshape(-1)
+    for k in range(3):
+        out[:, k] = np.bincount(flat, weights=np.repeat(fn[:, k], 3), minlength=vertices.shape[0])
+    out /= np.maximum(np.linalg.norm(out, axis=1, keepdims=True), 1e-9)
+    return out.astype(np.float32)
+
+
+def _write_blendshape_glb(path: str, positions: np.ndarray, normals: np.ndarray, colors: np.ndarray,
+                          faces: np.ndarray, morph_targets: list[np.ndarray],
+                          target_names: list[str], weights: list[float]) -> None:
+    bin_parts, views, accessors = [], [], []
+    offset = 0
+
+    def add_accessor(arr, type_, comp, target=None, minmax=False, normalized=False):
+        nonlocal offset
+        data = np.ascontiguousarray(arr).tobytes()
+        pad = (-len(data)) % 4
+        views.append({"buffer": 0, "byteOffset": offset, "byteLength": len(data), **({"target": target} if target else {})})
+        bin_parts.append(data + b"\x00" * pad)
+        offset += len(data) + pad
+        acc = {"bufferView": len(views) - 1, "componentType": comp,
+               "count": int(arr.shape[0]) if arr.ndim > 1 else int(arr.size),
+               "type": type_, **({"normalized": True} if normalized else {})}
+        if minmax:
+            acc["min"] = arr.min(0).astype(float).tolist()
+            acc["max"] = arr.max(0).astype(float).tolist()
+        accessors.append(acc)
+        return len(accessors) - 1
+
+    pos_acc = add_accessor(positions.astype(np.float32), "VEC3", 5126, target=34962, minmax=True)
+    nrm_acc = add_accessor(normals.astype(np.float32), "VEC3", 5126, target=34962)
+    col_acc = add_accessor(colors.astype(np.float32), "VEC4", 5126, target=34962)
+    idx_acc = add_accessor(faces.astype(np.uint32).reshape(-1), "SCALAR", 5125, target=34963)
+    targets = []
+    for delta in morph_targets:
+        targets.append({"POSITION": add_accessor(delta.astype(np.float32), "VEC3", 5126, target=34962, minmax=True)})
+    gltf = {
+        "asset": {"version": "2.0", "generator": "ComfyUI-GNMHead"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0, "name": "GNMHeadBlendShapes"}],
+        "meshes": [{
+            "name": "GNMHeadBlendShapes",
+            "primitives": [{
+                "attributes": {"POSITION": pos_acc, "NORMAL": nrm_acc, "COLOR_0": col_acc},
+                "indices": idx_acc, "material": 0, "mode": 4, "targets": targets,
+            }],
+            "weights": [float(w) for w in weights],
+            "extras": {"targetNames": target_names},
+        }],
+        "materials": [{
+            "name": "GNM_BlendShape",
+            "pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 1], "metallicFactor": 0.0, "roughnessFactor": 0.75},
+            "doubleSided": True,
+        }],
+        "accessors": accessors,
+        "bufferViews": views,
+        "buffers": [{"byteLength": offset}],
+    }
+    json_bytes = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
+    json_bytes += b" " * ((-len(json_bytes)) % 4)
+    bin_bytes = b"".join(bin_parts)
+    total = 12 + 8 + len(json_bytes) + 8 + len(bin_bytes)
+    with open(path, "wb") as f:
+        f.write(struct.pack("<4sII", b"glTF", 2, total))
+        f.write(struct.pack("<I4s", len(json_bytes), b"JSON"))
+        f.write(json_bytes)
+        f.write(struct.pack("<I4s", len(bin_bytes), b"BIN\x00"))
+        f.write(bin_bytes)
+
+
 def _euler_deg(yaw: float, pitch: float, roll: float) -> np.ndarray:
     """Yaw (Y) * pitch (X) * roll (Z) rotation in degrees -> GNM axis-angle."""
     cy, sy = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
@@ -625,6 +733,92 @@ class GNMHeadFitImage(io.ComfyNode):
                 obs_show, proj_show = preview_obs, proj[keep]
             canvases.append(_draw_fit_preview(img, obs_show, proj_show))
         return io.NodeOutput({"identity": identity, "expression": expression * expression_strength}, _join_previews(canvases))
+
+
+class GNMBlendShapeStudio(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        inputs = [
+            GNM_HEAD.Input("gnm", tooltip="Загруженная модель GNM Head из GNM Head Load."),
+            GNM_PARAMS.Input("identity", optional=True, tooltip="Коэффициенты личности (выход GNM Head Fit Image / GNM Identity Sample); пусто — шаблон."),
+            GNM_PARAMS.Input("expression", optional=True, tooltip="Базовое выражение (выход GNM Head Fit Image / GNM Expression Sample); слайдеры добавляются к нему."),
+            io.Mesh.Input("hair", optional=True, tooltip="MESH волос из SAFE-Hair (в мм-пространстве шаблона SAFE-Hair). Голова выравнивается, корни волос притягиваются к голове."),
+            io.String.Input("filename_prefix", default="3d/gnm_blendshape", tooltip="Префикс файла GLB в output (с morph targets / Shape Keys для Blender)."),
+        ]
+        for name, label in _BLEND_SHAPES:
+            inputs.append(io.Float.Input(name, default=0.0, min=0.0, max=1.0, step=0.01,
+                                         tooltip=f"Blend Shape вес для выражения {label} (0 — выкл, 1 — полное)."))
+        return io.Schema(
+            node_id="GNMBlendShapeStudio",
+            display_name="GNM Blend Shape Studio",
+            category=CATEGORY,
+            description="Interactive 3D preview with real-time GNM expression blend shapes; saves GLB with morph targets (Blender Shape Keys) and optional SAFE-Hair hair.",
+            search_aliases=["gnm", "blend shape", "morph", "expression", "preview", "shape keys"],
+            is_output_node=True,
+            inputs=inputs,
+            outputs=[io.Mesh.Output(tooltip="Итоговый MESH (голова + волосы) с текущими весами Blend Shape, в мм-пространстве SAFE-Hair.")],
+        )
+
+    @classmethod
+    def execute(cls, gnm, identity=None, expression=None, hair=None, filename_prefix="3d/gnm_blendshape",
+                **weights):
+        id_vec = (np.asarray(identity["identity"], np.float32)
+                  if identity and identity.get("identity") is not None else np.zeros(gnm.identity_dim, np.float32))
+        ex_vec = (np.asarray(expression["expression"], np.float32)
+                  if expression and expression.get("expression") is not None else np.zeros(gnm.expression_dim, np.float32))
+        tpl = np.asarray(gnm.template_vertex_positions, np.float32)
+        id_basis = np.asarray(gnm.vertex_identity_basis, np.float32)
+        expr_basis = np.asarray(gnm.expression_basis, np.float32)
+        head_v = tpl + np.einsum("i,ivc->vc", id_vec, id_basis) + np.einsum("e,evc->vc", ex_vec, expr_basis)
+        head_f = np.asarray(gnm.triangles, np.int64)
+        R = _rot_matrix_deg(4.37, -0.95, -0.36)
+        scale = 1217.2
+        trans = np.array([-1.4, -326.0, -72.2], np.float32)
+        head_v = (head_v @ R.T) * scale + trans
+        target_names = [name for name, _ in _BLEND_SHAPES]
+        target_vecs = _blend_target_vectors()
+        deltas_mm = [((np.einsum("e,evc->vc", tv, expr_basis) @ R.T) * scale).astype(np.float32) for tv in target_vecs]
+        w = [float(weights.get(name, 0.0)) for name in target_names]
+
+        if hair is not None:
+            head_m = io.Mesh.Type(vertices=torch.from_numpy(head_v.astype(np.float32))[None],
+                                  faces=torch.from_numpy(head_f)[None])
+            attached = AttachHairToHead.execute(head_m, hair, 25.0, 1.0)[0]
+            hair_v = attached.vertices[0].detach().cpu().numpy().astype(np.float32)
+            hair_f = attached.faces[0].detach().cpu().numpy().astype(np.int64)
+            hair_col = (attached.vertex_colors[0].detach().cpu().numpy().astype(np.float32)
+                        if attached.vertex_colors is not None else np.full((hair_v.shape[0], 3), [0.08, 0.05, 0.03], np.float32))
+        else:
+            hair_v = np.zeros((0, 3), np.float32)
+            hair_f = np.zeros((0, 3), np.int64)
+            hair_col = np.zeros((0, 3), np.float32)
+
+        skin_col = np.tile(np.array([0.78, 0.62, 0.50, 1.0], np.float32), (head_v.shape[0], 1))
+        if hair_v.shape[0]:
+            hair_rgba = np.concatenate([hair_col[:, :3], np.ones((hair_col.shape[0], 1), np.float32)], axis=1)
+            colors = np.concatenate([skin_col, hair_rgba], axis=0)
+            faces_all = np.concatenate([head_f, hair_f + head_v.shape[0]], axis=0)
+        else:
+            colors = skin_col
+            faces_all = head_f
+        base_v = np.concatenate([head_v, hair_v], axis=0)
+        normals = _vertex_normals(base_v, faces_all)
+        pad = np.zeros((hair_v.shape[0], 3), np.float32)
+        morph_m = [np.concatenate([d, pad], axis=0) * 0.001 for d in deltas_mm]
+        pos_m = base_v * 0.001
+
+        full_output_folder, filename, counter, subfolder, _ = folder_paths.get_save_image_path(
+            filename_prefix, folder_paths.get_output_directory())
+        out_file = f"{filename}_{counter:05}_.glb"
+        _write_blendshape_glb(os.path.join(full_output_folder, out_file), pos_m, normals, colors,
+                              faces_all, morph_m, target_names, w)
+
+        head_now = head_v + sum(w[i] * deltas_mm[i] for i in range(len(w)))
+        mesh_v = np.concatenate([head_now, hair_v], axis=0)
+        mesh = io.Mesh.Type(vertices=torch.from_numpy(mesh_v.astype(np.float32))[None],
+                            faces=torch.from_numpy(faces_all)[None],
+                            vertex_colors=torch.from_numpy(colors[:, :3])[None])
+        return io.NodeOutput(mesh, ui=ui.Saved3DModels([ui.SavedResult(out_file, subfolder, io.FolderType.output)]))
 
 
 class AttachHairToHead(io.ComfyNode):

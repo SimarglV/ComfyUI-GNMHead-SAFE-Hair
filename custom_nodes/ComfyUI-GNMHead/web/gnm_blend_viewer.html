@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>GNM Blend Shape Viewer</title>
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #1b1b1b; }
+  #info { position: absolute; left: 8px; bottom: 6px; color: #9aa; font: 11px monospace; pointer-events: none; }
+  #err { position: absolute; left: 8px; top: 8px; color: #f66; font: 12px monospace; white-space: pre-wrap; }
+</style>
+<script type="importmap">
+{ "imports": { "three": "./vendor/three.module.js", "three/addons/": "./vendor/" } }
+</script>
+</head>
+<body>
+<div id="err"></div>
+<div id="info">LMB orbit · RMB pan · wheel zoom</div>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x1b1b1b);
+const camera = new THREE.PerspectiveCamera(35, window.innerWidth / window.innerHeight, 0.01, 100);
+camera.position.set(0, 0.1, 0.7);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+
+scene.add(new THREE.AmbientLight(0xffffff, 0.85));
+const key = new THREE.DirectionalLight(0xffffff, 1.6);
+key.position.set(1.0, 1.5, 2.0);
+scene.add(key);
+const fill = new THREE.DirectionalLight(0x99bbff, 0.7);
+fill.position.set(-1.5, 0.5, -1.0);
+scene.add(fill);
+
+let modelRoot = null;
+let morphMeshes = [];
+let lastWeights = {};
+const loader = new GLTFLoader();
+const errEl = document.getElementById('err');
+let loadSeq = 0;
+
+function removeModel() {
+  if (modelRoot) {
+    scene.remove(modelRoot);
+    modelRoot.traverse(o => {
+      if (o.geometry) o.geometry.dispose();
+      if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => m.dispose());
+    });
+    modelRoot = null;
+    morphMeshes = [];
+  }
+}
+
+function applyMorphs(weights) {
+  if (weights) lastWeights = { ...lastWeights, ...weights };
+  for (const mesh of morphMeshes) {
+    const dict = mesh.morphTargetDictionary;
+    const infl = mesh.morphTargetInfluences;
+    if (!dict || !infl) continue;
+    for (const [name, val] of Object.entries(lastWeights)) {
+      const idx = dict[name];
+      if (idx !== undefined) infl[idx] = Number(val) || 0;
+    }
+  }
+}
+
+function frameModel(root) {
+  const box = new THREE.Box3().setFromObject(root);
+  if (box.isEmpty()) return;
+  const center = box.getCenter(new THREE.Vector3());
+  const size = box.getSize(new THREE.Vector3());
+  const maxDim = Math.max(size.x, size.y, size.z, 1e-4);
+  controls.target.copy(center);
+  const dist = maxDim / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5))) * 1.45;
+  camera.position.set(center.x + dist * 0.35, center.y + dist * 0.15, center.z + dist);
+  camera.near = Math.max(dist / 200, 0.001);
+  camera.far = dist * 20;
+  camera.updateProjectionMatrix();
+  controls.update();
+}
+
+function loadGLB(url) {
+  const seq = ++loadSeq;
+  errEl.textContent = '';
+  loader.load(url, gltf => {
+    if (seq !== loadSeq) return;
+    removeModel();
+    modelRoot = gltf.scene;
+    morphMeshes = [];
+    const morphNames = [];
+    modelRoot.traverse(o => {
+      if (o.isMesh) {
+        o.frustumCulled = false;
+        if (o.morphTargetInfluences && o.morphTargetDictionary) {
+          morphMeshes.push(o);
+          for (const k of Object.keys(o.morphTargetDictionary)) {
+            if (!morphNames.includes(k)) morphNames.push(k);
+          }
+        }
+      }
+    });
+    scene.add(modelRoot);
+    frameModel(modelRoot);
+    applyMorphs();
+    parent.postMessage({ type: 'loaded', morphNames }, '*');
+  }, undefined, e => {
+    errEl.textContent = 'Failed to load ' + url + '\n' + (e && e.message ? e.message : e);
+  });
+}
+
+window.addEventListener('message', ev => {
+  const data = ev.data || {};
+  if (data.type === 'loadGLB' && data.url) loadGLB(data.url);
+  else if (data.type === 'setMorphs' && data.weights) applyMorphs(data.weights);
+});
+
+renderer.setAnimationLoop(() => {
+  controls.update();
+  renderer.render(scene, camera);
+});
+window.addEventListener('resize', () => {
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+});
+parent.postMessage({ type: 'ready' }, '*');
+</script>
+</body>
+</html>
