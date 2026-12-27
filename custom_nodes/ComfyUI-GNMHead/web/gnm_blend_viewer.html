@@ -9,7 +9,7 @@
   #err { position: absolute; left: 8px; top: 8px; color: #f66; font: 12px monospace; white-space: pre-wrap; }
 </style>
 <script type="importmap">
-{ "imports": { "three": "./vendor/three.module.js", "three/addons/": "./vendor/" } }
+{ "imports": { "three": "./vendor/three.module.mjs", "three/addons/": "./vendor/" } }
 </script>
 </head>
 <body>
@@ -17,10 +17,17 @@
 <div id="info">LMB orbit · RMB pan · wheel zoom</div>
 <script type="module">
 import * as THREE from 'three';
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.mjs';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.mjs';
 
-const renderer = new THREE.WebGLRenderer({ antialias: true });
+const errEl = document.getElementById('err');
+let renderer;
+try {
+  renderer = new THREE.WebGLRenderer({ antialias: true });
+} catch (e) {
+  errEl.textContent = 'WebGL is unavailable: ' + (e && e.message ? e.message : e);
+  throw e;
+}
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 document.body.appendChild(renderer.domElement);
@@ -45,16 +52,19 @@ let modelRoot = null;
 let morphMeshes = [];
 let lastWeights = {};
 const loader = new GLTFLoader();
-const errEl = document.getElementById('err');
 let loadSeq = 0;
+
+function disposeObject(root) {
+  root.traverse(o => {
+    if (o.geometry) o.geometry.dispose();
+    if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => m.dispose());
+  });
+}
 
 function removeModel() {
   if (modelRoot) {
     scene.remove(modelRoot);
-    modelRoot.traverse(o => {
-      if (o.geometry) o.geometry.dispose();
-      if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => m.dispose());
-    });
+    disposeObject(modelRoot);
     modelRoot = null;
     morphMeshes = [];
   }
@@ -84,6 +94,8 @@ function frameModel(root) {
   camera.position.set(center.x + dist * 0.35, center.y + dist * 0.15, center.z + dist);
   camera.near = Math.max(dist / 200, 0.001);
   camera.far = dist * 20;
+  controls.minDistance = dist * 0.2;
+  controls.maxDistance = dist * 8;
   camera.updateProjectionMatrix();
   controls.update();
 }
@@ -92,7 +104,10 @@ function loadGLB(url) {
   const seq = ++loadSeq;
   errEl.textContent = '';
   loader.load(url, gltf => {
-    if (seq !== loadSeq) return;
+    if (seq !== loadSeq) {
+      disposeObject(gltf.scene);
+      return;
+    }
     removeModel();
     modelRoot = gltf.scene;
     morphMeshes = [];
@@ -113,6 +128,7 @@ function loadGLB(url) {
     applyMorphs();
     parent.postMessage({ type: 'loaded', morphNames }, '*');
   }, undefined, e => {
+    if (seq !== loadSeq) return;
     errEl.textContent = 'Failed to load ' + url + '\n' + (e && e.message ? e.message : e);
   });
 }

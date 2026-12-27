@@ -48,8 +48,8 @@ _SILHOUETTE_WEIGHT = 0.35
 # MediaPipe FaceMesh landmarks corresponding to the 68 GNM sparse landmarks (iBUG order).
 _MEDIAPIPE_68 = [
     127, 93, 132, 58, 172, 136, 150, 176, 175, 400, 379, 365, 397, 288, 361, 323, 356,
-    70, 63, 66, 107, 55,
-    285, 336, 296, 293, 300,
+    70, 63, 105, 66, 107,
+    336, 296, 334, 293, 300,
     168, 197, 195, 4,
     98, 240, 2, 460, 327,
     247, 29, 28, 173, 158, 144,
@@ -70,8 +70,20 @@ _EXPRESSION_SAMPLER: semantic_sampler.ExpressionSampler | None = None
 _IDENTITY_SAMPLER: semantic_sampler.IdentitySampler | None = None
 
 
+_GNM_HELPER_FILES = {"mediapipe_468_gnm.npz", "sparse68_normals.npz", "tddfa_head_v3.npz"}
+
+
+def _gnm_model_options() -> list[str]:
+    options = []
+    for name in folder_paths.get_filename_list("gnm"):
+        norm = name.replace("\\", "/")
+        if norm.lower().endswith(".npz") and os.path.basename(norm).lower() not in _GNM_HELPER_FILES:
+            options.append(norm)
+    return options
+
+
 def _load_gnm(model_file: str) -> gnm_numpy.GNM:
-    path = folder_paths.get_full_path("gnm", model_file)
+    path = folder_paths.get_full_path("gnm", model_file.replace("\\", "/"))
     if path is None:
         raise FileNotFoundError(f"GNM model file not found in models/gnm: {model_file}")
     cached = _GNM_CACHE.get(path)
@@ -253,11 +265,12 @@ def _landmark_data(gnm: gnm_numpy.GNM, kind: str, dense: bool):
 
 
 def _load_face_parser():
+    if not os.path.isdir(FACE_PARSER_DIR):
+        raise FileNotFoundError(f"Face parser not found: {FACE_PARSER_DIR}. Run scripts/download_models.py to download it.")
     from transformers import SegformerForSemanticSegmentation, SegformerImageProcessor
-    model_dir = FACE_PARSER_DIR if os.path.isdir(FACE_PARSER_DIR) else "jonathandinu/face-parsing"
     device = comfy.model_management.get_torch_device()
-    proc = SegformerImageProcessor.from_pretrained(model_dir)
-    net = SegformerForSemanticSegmentation.from_pretrained(model_dir).to(device).eval()
+    proc = SegformerImageProcessor.from_pretrained(FACE_PARSER_DIR, local_files_only=True)
+    net = SegformerForSemanticSegmentation.from_pretrained(FACE_PARSER_DIR, local_files_only=True).to(device).eval()
     return proc, net, device
 
 
@@ -300,7 +313,8 @@ def _axis_angle_to_matrix(r: torch.Tensor) -> torch.Tensor:
     return torch.eye(3, dtype=r.dtype, device=r.device) + torch.sin(theta) * K + (1 - torch.cos(theta)) * (K @ K)
 
 
-def _fit_gnm_to_landmarks(gnm: gnm_numpy.GNM, view_specs: list[dict], iters: int, fit_expression: bool):
+def _fit_gnm_to_landmarks(gnm: gnm_numpy.GNM, view_specs: list[dict], iters: int, fit_expression: bool,
+                          expression_strength: float = 1.0):
     device = comfy.model_management.get_torch_device()
     f_n = 1.2
     K = np.array([[f_n, 0, 0], [0, f_n, 0], [0, 0, 1]], np.float64)
@@ -418,14 +432,16 @@ def _fit_gnm_to_landmarks(gnm: gnm_numpy.GNM, view_specs: list[dict], iters: int
             extra_opt.step()
 
     with torch.no_grad():
+        final_expression = (expression.detach() * float(expression_strength)
+                            if fit_expression else torch.zeros(expr_dim, dtype=torch.float32, device=device))
         proj_list = []
         for view in views:
             identity_t = identity if view["is_front"] else identity.detach()
-            _, _, proj = project(view, identity_t, expression, fit_expression and view["is_front"])
+            use_expression = fit_expression and view["is_front"]
+            _, _, proj = project(view, identity_t, final_expression if use_expression else None, use_expression)
             proj_list.append(proj.cpu().numpy() * view["face_scale"] + view["obs_mean"])
     identity_np = identity.detach().cpu().numpy().astype(np.float32)
-    expression_np = (expression.detach().cpu().numpy().astype(np.float32)
-                     if fit_expression else np.zeros(expr_dim, np.float32))
+    expression_np = final_expression.cpu().numpy().astype(np.float32)
     return identity_np, expression_np, proj_list
 
 
@@ -462,12 +478,18 @@ _BLEND_SHAPES = [
 _BLEND_TARGET_CACHE = {}
 
 
+class _ZeroLatentRng:
+    @staticmethod
+    def normal(size):
+        return np.zeros(size, dtype=np.float32)
+
+
 def _blend_target_vectors() -> list[np.ndarray]:
     if not _BLEND_TARGET_CACHE:
         sampler = _expression_sampler()
         for _, label in _BLEND_SHAPES:
             vec = sampler.sample_expression(
-                semantic_sampler.Expression[label], num_samples=1, rng=np.random.default_rng(0)
+                semantic_sampler.Expression[label], num_samples=1, rng=_ZeroLatentRng()
             )[0]
             _BLEND_TARGET_CACHE[label] = np.asarray(vec, np.float32)
     return [_BLEND_TARGET_CACHE[label] for _, label in _BLEND_SHAPES]
@@ -534,8 +556,11 @@ def _write_blendshape_glb(path: str, objects: list[dict]) -> None:
         mesh_def = {"name": obj["name"], "primitives": [prim]}
         if obj.get("morph_targets"):
             targets = []
-            for delta in obj["morph_targets"]:
-                targets.append({"POSITION": add_accessor(delta.astype(np.float32), "VEC3", 5126, target=34962, minmax=True)})
+            for target in obj["morph_targets"]:
+                target_def = {"POSITION": add_accessor(target["positions"].astype(np.float32), "VEC3", 5126, target=34962, minmax=True)}
+                if target.get("normals") is not None:
+                    target_def["NORMAL"] = add_accessor(target["normals"].astype(np.float32), "VEC3", 5126, target=34962)
+                targets.append(target_def)
             prim["targets"] = targets
             mesh_def["weights"] = [float(w) for w in obj.get("weights", [])]
             mesh_def["extras"] = {"targetNames": list(obj.get("target_names", []))}
@@ -587,8 +612,8 @@ class GNMHeadLoad(io.ComfyNode):
             description="Load a GNM Head model (.npz from models/gnm). Download gnm_head.npz for v4 there; the GNM ecosystem repo (github.com/google/gnm) documents the model.",
             search_aliases=["gnm", "parametric head", "3dmm"],
             inputs=[
-                io.Combo.Input("model_file", options=folder_paths.get_filename_list("gnm"),
-                               tooltip="Файл модели GNM (.npz) из папки models/gnm (например, v4_0\\gnm_head.npz)."),
+                io.Combo.Input("model_file", options=_gnm_model_options(),
+                               tooltip="Файл модели GNM (.npz) из папки models/gnm (например, v4_0/gnm_head.npz)."),
             ],
             outputs=[GNM_HEAD.Output()],
         )
@@ -732,7 +757,7 @@ class GNMHeadFitImage(io.ComfyNode):
             imgs.append(img)
             previews.append((preview_obs, keep))
         with torch.inference_mode(False), torch.enable_grad():
-            identity, expression, projs = _fit_gnm_to_landmarks(gnm, views, iters, fit_expression)
+            identity, expression, projs = _fit_gnm_to_landmarks(gnm, views, iters, fit_expression, expression_strength)
         canvases = []
         for img, (preview_obs, keep), proj in zip(imgs, previews, projs):
             if keep is None:
@@ -742,7 +767,7 @@ class GNMHeadFitImage(io.ComfyNode):
             else:
                 obs_show, proj_show = preview_obs, proj[keep]
             canvases.append(_draw_fit_preview(img, obs_show, proj_show))
-        return io.NodeOutput({"identity": identity, "expression": expression * expression_strength}, _join_previews(canvases))
+        return io.NodeOutput({"identity": identity, "expression": expression}, _join_previews(canvases))
 
 
 class GNMBlendShapeStudio(io.ComfyNode):
@@ -807,10 +832,15 @@ class GNMBlendShapeStudio(io.ComfyNode):
             hair_col = np.zeros((0, 3), np.float32)
 
         skin_col = np.tile(np.array([0.78, 0.62, 0.50, 1.0], np.float32), (head_v.shape[0], 1))
+        head_normals = _vertex_normals(head_v, head_f)
+        morph_targets = []
+        for delta in deltas_mm:
+            morphed_normals = _vertex_normals(head_v + delta, head_f)
+            morph_targets.append({"positions": delta * 0.001, "normals": morphed_normals - head_normals})
         objects = [dict(
             name="GNM_Head", positions=head_v * 0.001,
-            normals=_vertex_normals(head_v, head_f), colors=skin_col, faces=head_f,
-            morph_targets=[d * 0.001 for d in deltas_mm], target_names=target_names, weights=w,
+            normals=head_normals, colors=skin_col, faces=head_f,
+            morph_targets=morph_targets, target_names=target_names, weights=w,
             material="GNM_Skin",
         )]
         if hair_v.shape[0]:
@@ -912,7 +942,7 @@ class MeshCombine(io.ComfyNode):
             node_id="MeshCombine",
             display_name="Combine Meshes (MESH)",
             category="3d",
-            description="Concatenate native MESH inputs into one MESH. scale/translate are applied to every input before combining, to align meshes from different coordinate spaces (e.g. GNM Head into the SAFE-Hair template space: scale ~992, translate_y ~-234).",
+            description="Concatenate native MESH inputs into one MESH. scale/translate/rotate are applied to every input before combining, to align meshes from different coordinate spaces (e.g. GNM Head into the SAFE-Hair template space: scale 1217.2, translate (-1.4, -326, -72.2), rotate (4.37, -0.95, -0.36)).",
             inputs=[
                 io.Mesh.Input("mesh_a", tooltip="Первый MESH для объединения (обязательный)."),
                 io.Mesh.Input("mesh_b", optional=True, tooltip="Второй MESH (например, волосы SAFE-Hair)."),
@@ -942,6 +972,7 @@ class MeshCombine(io.ComfyNode):
         meshes = [m for m in (mesh_a, mesh_b, mesh_c) if m is not None]
         device = mesh_a.vertices.device
         has_colors = any(m.vertex_colors is not None for m in meshes)
+        color_channels = 4 if any(m.vertex_colors is not None and m.vertex_colors.shape[-1] == 4 for m in meshes) else 3
         vertices, faces, colors = [], [], []
         rx, ry, rz = (math.radians(v) for v in (rotate_x, rotate_y, rotate_z))
         Rx = torch.tensor([[1, 0, 0], [0, math.cos(rx), -math.sin(rx)], [0, math.sin(rx), math.cos(rx)]],
@@ -954,13 +985,20 @@ class MeshCombine(io.ComfyNode):
         count = 0
         offset = torch.tensor([translate_x, translate_y, translate_z], dtype=torch.float32, device=device)
         for mesh in meshes:
-            v = ((mesh.vertices[0].to(device) @ rotation.T) * scale + offset).to(device)
+            v = ((mesh.vertices[0].to(device=device, dtype=torch.float32) @ rotation.T) * scale + offset).to(device)
             vertices.append(v)
             faces.append((mesh.faces[0] + count).to(device))
             if has_colors:
-                vc = mesh.vertex_colors[0] if mesh.vertex_colors is not None \
-                    else torch.ones(v.shape[0], 3, device=device)
-                colors.append(vc.to(device))
+                vc = mesh.vertex_colors[0] if mesh.vertex_colors is not None else None
+                if vc is None:
+                    vc = torch.ones((v.shape[0], color_channels), dtype=torch.float32, device=device)
+                else:
+                    vc = vc.to(device=device, dtype=torch.float32)
+                    if vc.shape[-1] < color_channels:
+                        vc = torch.cat([vc, torch.ones((vc.shape[0], color_channels - vc.shape[-1]), dtype=vc.dtype, device=device)], dim=-1)
+                    elif vc.shape[-1] > color_channels:
+                        vc = vc[:, :color_channels]
+                colors.append(vc)
             count += v.shape[0]
         return io.NodeOutput(io.Mesh.Type(
             vertices=torch.cat(vertices)[None], faces=torch.cat(faces)[None],
@@ -1002,9 +1040,9 @@ class GNMHeadGenerate(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, gnm: gnm_numpy.GNM, identity: dict | None, expression: dict | None,
-                head_yaw, head_pitch, head_roll, eye_yaw, eye_pitch,
-                translate_x, translate_y, translate_z):
+    def execute(cls, gnm: gnm_numpy.GNM, identity: dict | None = None, expression: dict | None = None,
+                head_yaw=0.0, head_pitch=0.0, head_roll=0.0, eye_yaw=0.0, eye_pitch=0.0,
+                translate_x=0.0, translate_y=0.0, translate_z=0.0):
         device = comfy.model_management.get_torch_device()
         model = gnm_pytorch.GNM.from_gnm(gnm)
         identity_vec = None

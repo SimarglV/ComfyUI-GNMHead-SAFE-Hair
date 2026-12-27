@@ -20,17 +20,18 @@ app.registerExtension({
         const onNodeCreated = nodeType.prototype.onNodeCreated;
         const onExecuted = nodeType.prototype.onExecuted;
         const onWidgetChanged = nodeType.prototype.onWidgetChanged;
+        const onAdded = nodeType.prototype.onAdded;
 
         nodeType.prototype.onNodeCreated = function () {
             const result = onNodeCreated?.apply(this, arguments);
             const folder = detectExtensionFolder();
             const container = document.createElement("div");
-            container.style.cssText = "width:100%;height:470px;background:#1b1b1b;overflow:hidden;";
+            container.style.cssText = "width:100%;height:100%;background:#1b1b1b;overflow:hidden;";
             const iframe = document.createElement("iframe");
             iframe.style.cssText = "width:100%;height:100%;border:none;display:block;";
             iframe.src = `/extensions/${folder}/gnm_blend_viewer.html`;
             container.appendChild(iframe);
-            this.addDOMWidget("gnm_blend_preview", "gnm_blend_preview", container);
+            this.addDOMWidget("gnm_blend_preview", "gnm_blend_preview", container, { getMinHeight: () => 470 });
             this._gnmIframe = iframe;
             this._gnmReady = false;
             this._gnmUrl = null;
@@ -58,27 +59,46 @@ app.registerExtension({
                     this._gnmSendMorphs();
                 }
             };
-            window.addEventListener("message", onMessage);
+            const attachListener = () => {
+                if (!this._gnmListenerAttached) {
+                    window.addEventListener("message", onMessage);
+                    this._gnmListenerAttached = true;
+                }
+            };
+            const detachListener = () => {
+                if (this._gnmListenerAttached) {
+                    window.removeEventListener("message", onMessage);
+                    this._gnmListenerAttached = false;
+                }
+            };
+            attachListener();
             const origRemoved = this.onRemoved;
             this.onRemoved = function () {
-                window.removeEventListener("message", onMessage);
+                detachListener();
                 return origRemoved?.apply(this, arguments);
             };
+            this.onAdded = function () {
+                const out = onAdded?.apply(this, arguments);
+                attachListener();
+                this._gnmSendMorphs?.();
+                return out;
+            };
 
+            const node = this;
             setTimeout(() => {
                 for (const name of MORPH_NAMES) {
-                    const w = this.widgets?.find(w => w.name === name);
+                    const w = node.widgets?.find(w => w.name === name);
                     if (w && !w._gnmHooked) {
                         w._gnmHooked = true;
                         const orig = w.callback;
                         w.callback = function (v, ...args) {
                             const out = orig?.apply(this, [v, ...args]);
-                            this._gnmSendMorphs?.();
+                            node._gnmSendMorphs?.();
                             return out;
-                        }.bind(this);
+                        };
                     }
                 }
-                this._gnmSendMorphs();
+                node._gnmSendMorphs();
             }, 0);
 
             this.setSize([Math.max(560, this.size?.[0] || 560), 840]);
@@ -93,7 +113,7 @@ app.registerExtension({
 
         nodeType.prototype.onExecuted = function (message) {
             onExecuted?.apply(this, arguments);
-            const item = message?.["3d"]?.[0] || message?.3d?.[0];
+            const item = message?.["3d"]?.[0];
             if (item && item.filename) {
                 const sub = item.subfolder ? `&subfolder=${encodeURIComponent(item.subfolder)}` : "";
                 const url = `/view?filename=${encodeURIComponent(item.filename)}${sub}&type=${encodeURIComponent(item.type || "output")}&t=${Date.now()}`;

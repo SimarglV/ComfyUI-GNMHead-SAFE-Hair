@@ -23,6 +23,12 @@ FILES = [
      "https://huggingface.co/WANGAndyYucheng/SAFE-Hair/resolve/main/safehair_hair20k.pt"),
     ("safe_hair/curl/curl_bank.npz",
      "https://huggingface.co/WANGAndyYucheng/SAFE-Hair/resolve/main/curl_bank.npz"),
+    ("safe_hair/face_parsing/config.json",
+     "https://huggingface.co/jonathandinu/face-parsing/resolve/main/config.json"),
+    ("safe_hair/face_parsing/preprocessor_config.json",
+     "https://huggingface.co/jonathandinu/face-parsing/resolve/main/preprocessor_config.json"),
+    ("safe_hair/face_parsing/model.safetensors",
+     "https://huggingface.co/jonathandinu/face-parsing/resolve/main/model.safetensors"),
 ]
 
 BUNDLED = [

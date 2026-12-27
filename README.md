@@ -51,6 +51,7 @@ The script downloads into the ComfyUI `models/` directory:
 | `gnm/mb1_120x120.onnx` | https://huggingface.co/Stable-Human/3ddfa_v2/resolve/main/mb1_120x120.onnx |
 | `safe_hair/safehair_hair20k.pt` | https://huggingface.co/WANGAndyYucheng/SAFE-Hair/resolve/main/safehair_hair20k.pt |
 | `safe_hair/curl/curl_bank.npz` | https://huggingface.co/WANGAndyYucheng/SAFE-Hair/resolve/main/curl_bank.npz |
+| `safe_hair/face_parsing/{config.json,preprocessor_config.json,model.safetensors}` | https://huggingface.co/jonathandinu/face-parsing |
 
 It also copies the small bundled mapping files from `models/` (`mediapipe_468_gnm.npz`, `sparse68_normals.npz`, `tddfa_head_v3.npz`, `usc_template_lm68.npz`).
 
@@ -93,5 +94,5 @@ Output: `output/3d/head_with_hair_*.glb` (head + hair mesh), `output/3d/head_wit
 
 - `mesh_strands` / `mesh_points` in `SAFE-Hair Reconstruct` control the exported strand count and points per strand.
 - `scale`: `0.001` for meters (default, matches the GLB), `0.1` for centimeters (matches the game `.hair.abc` reference scale), `1.0` for millimeters.
-- `up_axis`: `Y-up` matches the game `.hair.abc` reference; `Z-up` matches Blender's vertical axis and lines up with the GLB when imported into Blender.
+- `up_axis`: `Y-up` (default) writes standard Y-up Alembic — Blender's Alembic importer brings it upright and aligned with the GLB; `Z-up` writes raw Z-up coordinates like the attached game `.hair.abc` for engines that read Z-up grooms directly.
 - `radius_mm`: default `0.08` mm (real hair); use `0.8` mm to match the preview tube mesh thickness.

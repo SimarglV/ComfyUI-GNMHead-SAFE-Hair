@@ -134,10 +134,19 @@ def _raycast_hits(mesh: trimesh.Trimesh, cam: Cameras, size: int):
     return img.reshape(size, size, 3).astype(np.uint8), hit.reshape(size, size, 3)
 
 
+def _template_fingerprint(mesh: trimesh.Trimesh, size: int) -> np.ndarray:
+    verts = np.asarray(mesh.vertices, dtype=np.float64)
+    edge = verts[0] if len(verts) else np.zeros(3)
+    tail = verts[-1] if len(verts) else np.zeros(3)
+    return np.concatenate(([len(verts), size], verts.sum(0), edge, tail))
+
+
 def template_landmarks(mesh: trimesh.Trimesh, landmarker: Landmarker, cache: str | None = None, size: int = 512):
+    fingerprint = _template_fingerprint(mesh, size)
     if cache and os.path.exists(cache):
         d = np.load(cache)
-        return d["lm3d"], d["ok"]
+        if "fingerprint" in d.files and np.allclose(d["fingerprint"], fingerprint, rtol=0.0, atol=1e-4):
+            return d["lm3d"], d["ok"]
     pts = []
     for yaw in (0.0, -15.0, 15.0):
         cam = make_cameras([yaw], [0.0], 15.0, 0.7, 230.0, size, (0.0, 30.0, 0.0))
@@ -156,7 +165,7 @@ def template_landmarks(mesh: trimesh.Trimesh, landmarker: Landmarker, cache: str
     ok = np.isfinite(lm3d).all(1)
     lm3d = np.nan_to_num(lm3d)
     if cache:
-        np.savez(cache, lm3d=lm3d, ok=ok)
+        np.savez(cache, lm3d=lm3d, ok=ok, fingerprint=fingerprint)
     return lm3d, ok
 
 
@@ -242,7 +251,8 @@ class Preprocessor:
         self.profile_landmark_fn = profile_landmark_fn
         self.lm3d68 = self.ok68 = None
         if landmark_cache:
-            lm68_path = os.path.join(os.path.dirname(landmark_cache), "usc_template_lm68.npz")
+            prefix = os.path.splitext(landmark_cache)[0].removesuffix("_landmarks")
+            lm68_path = prefix + "_lm68.npz"
             if os.path.exists(lm68_path):
                 d68 = np.load(lm68_path)
                 self.lm3d68, self.ok68 = d68["lm3d"], d68["ok"]

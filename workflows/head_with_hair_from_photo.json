@@ -330,10 +330,10 @@
         }
       ],
       "widgets_values": [
-        "v4_0\\gnm_head.npz"
+        "v4_0/gnm_head.npz"
       ],
       "widgets_values_named": {
-        "model_file": "v4_0\\gnm_head.npz"
+        "model_file": "v4_0/gnm_head.npz"
       }
     },
     {
@@ -643,6 +643,33 @@
           "link": null
         },
         {
+          "localized_name": "rotate_x",
+          "name": "rotate_x",
+          "type": "FLOAT",
+          "widget": {
+            "name": "rotate_x"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "rotate_y",
+          "name": "rotate_y",
+          "type": "FLOAT",
+          "widget": {
+            "name": "rotate_y"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "rotate_z",
+          "name": "rotate_z",
+          "type": "FLOAT",
+          "widget": {
+            "name": "rotate_z"
+          },
+          "link": null
+        },
+        {
           "localized_name": "mesh_b",
           "name": "mesh_b",
           "shape": 7,
@@ -678,10 +705,13 @@
         -0.36
       ],
       "widgets_values_named": {
-        "scale": 992,
-        "translate_x": 0,
-        "translate_y": -234.4,
-        "translate_z": -26.9
+        "scale": 1217.2,
+        "translate_x": -1.4,
+        "translate_y": -326.0,
+        "translate_z": -72.2,
+        "rotate_x": 4.37,
+        "rotate_y": -0.95,
+        "rotate_z": -0.36
       }
     },
     {
@@ -745,6 +775,33 @@
           "link": null
         },
         {
+          "localized_name": "rotate_x",
+          "name": "rotate_x",
+          "type": "FLOAT",
+          "widget": {
+            "name": "rotate_x"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "rotate_y",
+          "name": "rotate_y",
+          "type": "FLOAT",
+          "widget": {
+            "name": "rotate_y"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "rotate_z",
+          "name": "rotate_z",
+          "type": "FLOAT",
+          "widget": {
+            "name": "rotate_z"
+          },
+          "link": null
+        },
+        {
           "localized_name": "mesh_b",
           "name": "mesh_b",
           "shape": 7,
@@ -782,7 +839,10 @@
         "scale": 1,
         "translate_x": 0,
         "translate_y": 0,
-        "translate_z": 0
+        "translate_z": 0,
+        "rotate_x": 0,
+        "rotate_y": 0,
+        "rotate_z": 0
       }
     },
     {
@@ -1026,10 +1086,10 @@
       "outputs": [],
       "title": "Как пользоваться",
       "widgets_values": [
-        "## Голова + причёска из фото\n1. Загрузите портрет в **Load Image** (лицо анфас, волосы хорошо видны).\n2. **GNM Head Fit Image** находит 468 (плотных) лицевых точек MediaPipe, сопоставляет их с поверхностью GNM и подгоняет личность/выражение под лицо на фото (dense_landmarks=True; выключите для быстрой 68-точечной подгонки). Зелёные кружки — точки на фото, красные — проекция GNM. `fit_expression` — подгонять выражение; `expression_strength` — усилить/ослабить; `iters` — итерации оптимизации.\n3. **SAFE-Hair Reconstruct** строит причёску по фото (~40–60 с). `refine` подгоняет пряди под маску волос; `seed = -1` — дефолт чекпоинта.\n4. Голова GNM переводится в мм-пространство шаблона SAFE-Hair (`scale 1217.2`, `translate (-1.4, -326, -72.2)`, `rotate (4.37, -0.95, -0.36)`) и совмещается с волосами во втором **Combine Meshes**.\n5. Результат — `output/3d/head_with_hair_*.glb`; полный OBJ волос сохраняется рядом как `output/safehair_*.obj`.\n6. **Attach Hair To Head** притягивает корни прядей к поверхности головы и плавно подгибает ближние участки прядей; сама голова не деформируется.\n7. **SAFE-Hair Save Alembic (ABC)** сохраняет привязанные волосы (выход hair_mesh у Blend Shape Studio или Attach Hair To Head) как Alembic Curves в `output/3d/*.abc` (нужен Blender 4.3+). `scale=0.001` — метры, `0.1` — сантиметры; `up_axis=Y-up` — как в игровом `.hair.abc`, `Z-up` — вертикаль Blender. Разрешение прядей задаётся `mesh_strands` / `mesh_points` в SAFE-Hair Reconstruct."
+        "## Голова + причёска из фото\n1. Загрузите портрет в **Load Image** (лицо анфас, волосы хорошо видны).\n2. **GNM Head Fit Image** находит 468 (плотных) лицевых точек MediaPipe, сопоставляет их с поверхностью GNM и подгоняет личность/выражение под лицо на фото (dense_landmarks=True; выключите для быстрой 68-точечной подгонки). Зелёные кружки — точки на фото, красные — проекция GNM. `fit_expression` — подгонять выражение; `expression_strength` — усилить/ослабить; `iters` — итерации оптимизации.\n3. **SAFE-Hair Reconstruct** строит причёску по фото (~40–60 с). `refine` подгоняет пряди под маску волос; `seed = -1` — дефолт чекпоинта.\n4. Голова GNM переводится в мм-пространство шаблона SAFE-Hair (`scale 1217.2`, `translate (-1.4, -326, -72.2)`, `rotate (4.37, -0.95, -0.36)`) и совмещается с волосами во втором **Combine Meshes**.\n5. Результат — `output/3d/head_with_hair_*.glb`; полный OBJ волос сохраняется рядом как `output/safehair_*.obj`.\n6. **Attach Hair To Head** притягивает корни прядей к поверхности головы и плавно подгибает ближние участки прядей; сама голова не деформируется.\n7. **SAFE-Hair Save Alembic (ABC)** сохраняет привязанные волосы (выход hair_mesh у Blend Shape Studio или Attach Hair To Head) как Alembic Curves в `output/3d/*.abc` (нужен Blender 4.3+). `scale=0.001` — метры, `0.1` — сантиметры; `up_axis=Y-up` — стандартный Alembic (в Blender импортируется вертикально, совпадает с GLB), `Z-up` — как в игровом `.hair.abc` (Z вверх в самом файле). Разрешение прядей задаётся `mesh_strands` / `mesh_points` в SAFE-Hair Reconstruct."
       ],
       "widgets_values_named": {
-        "text": "## Голова + причёска из фото\n1. Загрузите портрет в **Load Image** (лицо анфас, волосы хорошо видны).\n2. **GNM Head Fit Image** находит 68 лицевых точек (MediaPipe) и подгоняет личность и выражение GNM под лицо на фото. Зелёные кружки — точки на фото, красные — проекция GNM. `fit_expression` — подгонять выражение; `expression_strength` — усилить/ослабить; `iters` — итерации оптимизации.\n3. **SAFE-Hair Reconstruct** строит причёску по фото (~40–60 с). `refine` подгоняет пряди под маску волос; `seed = -1` — дефолт чекпоинта.\n4. Голова GNM переводится в мм-пространство шаблона SAFE-Hair (`scale 992`, `translate_y -234.4`, `translate_z -26.9`) и совмещается с волосами во втором **Combine Meshes**.\n5. Результат — `output/3d/head_with_hair_*.glb`; полный OBJ волос сохраняется рядом как `output/safehair_*.obj`."
+        "text": "## Голова + причёска из фото\n1. Загрузите портрет в **Load Image** (лицо анфас, волосы хорошо видны).\n2. **GNM Head Fit Image** находит 468 (плотных) лицевых точек MediaPipe, сопоставляет их с поверхностью GNM и подгоняет личность/выражение под лицо на фото (dense_landmarks=True; выключите для быстрой 68-точечной подгонки). Зелёные кружки — точки на фото, красные — проекция GNM. `fit_expression` — подгонять выражение; `expression_strength` — усилить/ослабить; `iters` — итерации оптимизации.\n3. **SAFE-Hair Reconstruct** строит причёску по фото (~40–60 с). `refine` подгоняет пряди под маску волос; `seed = -1` — дефолт чекпоинта.\n4. Голова GNM переводится в мм-пространство шаблона SAFE-Hair (`scale 1217.2`, `translate (-1.4, -326, -72.2)`, `rotate (4.37, -0.95, -0.36)`) и совмещается с волосами во втором **Combine Meshes**.\n5. Результат — `output/3d/head_with_hair_*.glb`; полный OBJ волос сохраняется рядом как `output/safehair_*.obj`.\n6. **Attach Hair To Head** притягивает корни прядей к поверхности головы и плавно подгибает ближние участки прядей; сама голова не деформируется.\n7. **SAFE-Hair Save Alembic (ABC)** сохраняет привязанные волосы (выход hair_mesh у Blend Shape Studio или Attach Hair To Head) как Alembic Curves в `output/3d/*.abc` (нужен Blender 4.3+). `scale=0.001` — метры, `0.1` — сантиметры; `up_axis=Y-up` — стандартный Alembic (в Blender импортируется вертикально, совпадает с GLB), `Z-up` — как в игровом `.hair.abc` (Z вверх в самом файле). Разрешение прядей задаётся `mesh_strands` / `mesh_points` в SAFE-Hair Reconstruct."
       },
       "color": "#432",
       "bgcolor": "#653"
@@ -1293,7 +1353,7 @@
       16,
       0,
       8,
-      5,
+      8,
       "MESH"
     ],
     [

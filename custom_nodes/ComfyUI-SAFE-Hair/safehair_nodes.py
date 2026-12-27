@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 import onnxruntime as ort
 import torch
+from PIL import Image
 from typing_extensions import override
 
 import folder_paths
@@ -138,6 +139,13 @@ def _profile_landmarks_3ddfa(img_rgb):
     return np.stack([pts[0], pts[1]], axis=1).astype(np.float32)
 
 
+def _drop_preprocessor():
+    pre = _pre_cache.get("pre")
+    if pre is not None:
+        pre.landmarker.close()
+    _pre_cache.clear()
+
+
 def get_safehair(ckpt_path, curl_path, template_path):
     key = (ckpt_path, curl_path, template_path)
     if _cache.get("key") != key:
@@ -146,27 +154,35 @@ def get_safehair(ckpt_path, curl_path, template_path):
         overrides = None
         if template_path and template_path != "auto":
             overrides = {"template": {"cache": template_path}}
+        _drop_preprocessor()
+        _cache.clear()
         model, cfg, _ = load_system(ckpt_path, device="cuda" if torch.cuda.is_available() else "cpu", with_flow=True, overrides=overrides)
         model.eval()
-        _cache.clear()
+        bank = CurlBank.load(curl_path).to(next(model.parameters()).device) if curl_path and curl_path != "none" else None
         _cache["key"] = key
         _cache["model"] = model
         _cache["cfg"] = cfg
-        _cache["bank"] = CurlBank.load(curl_path).to(next(model.parameters()).device) if curl_path and curl_path != "none" else None
+        _cache["bank"] = bank
     return _cache["model"], _cache["cfg"], _cache["bank"]
 
 
-def get_preprocessor(device):
-    if _pre_cache.get("device") != device:
+def get_preprocessor(head, device):
+    if _pre_cache.get("device") != device or _pre_cache.get("head") is not head:
         from safe_hair.wild import Preprocessor
-        head = _cache["model"].template
         cache = getattr(head, "cache_path", None)
         parsing = os.path.join(MODELS_DIR, "face_parsing")
-        _pre_cache.clear()
+        landmarker = os.path.join(_GNM_DIR, "face_landmarker.task")
+        if not os.path.isdir(parsing):
+            raise FileNotFoundError(f"Face parser not found: {parsing}. Run scripts/download_models.py to download it.")
+        if not os.path.isfile(landmarker):
+            raise FileNotFoundError(f"Face landmarker not found: {landmarker}. Run scripts/download_models.py to download it.")
+        _drop_preprocessor()
+        pre = Preprocessor(head.mesh, os.path.splitext(cache)[0] + "_landmarks.npz" if cache else None, device=device,
+                           parsing_model=parsing, landmarker_path=landmarker,
+                           profile_landmark_fn=_profile_landmarks_3ddfa)
         _pre_cache["device"] = device
-        _pre_cache["pre"] = Preprocessor(head.mesh, os.path.splitext(cache)[0] + "_landmarks.npz" if cache else None, device=device,
-                                         parsing_model=parsing if os.path.isdir(parsing) else "jonathandinu/face-parsing",
-                                         profile_landmark_fn=_profile_landmarks_3ddfa)
+        _pre_cache["head"] = head
+        _pre_cache["pre"] = pre
     return _pre_cache["pre"]
 
 
@@ -345,15 +361,19 @@ class SAFEHairReconstruct(io.ComfyNode):
             from omegaconf import OmegaConf
             curl_gain = float(OmegaConf.select(cfg, "infer.curl_gain", default=1.3))
 
-        pre = get_preprocessor(str(device))
         head = model.template
+        pre = get_preprocessor(head, str(device))
 
         def process_view(frame):
             img_np = (frame[0].clamp(0, 1) * 255).round().to(torch.uint8).cpu().numpy()
             tmp_path = os.path.join(folder_paths.get_temp_directory(), f"safehair_{uuid.uuid4().hex}.png")
-            cv2.imwrite(tmp_path, cv2.cvtColor(img_np, cv2.COLOR_RGB2BGR))
-            with torch.enable_grad():  # fit_camera optimizes the camera with autograd
-                p = pre(tmp_path)
+            Image.fromarray(img_np).save(tmp_path)
+            try:
+                with torch.enable_grad():  # fit_camera optimizes the camera with autograd
+                    p = pre(tmp_path)
+            finally:
+                if os.path.isfile(tmp_path):
+                    os.remove(tmp_path)
             img_in, cam_in_d, (mask_in,) = reframe(p["img"], p["cam"], [p["cues"].hair], fill=fill, head_height=float(rc.head_height))
             cam_in = camera(cam_in_d).to(device)
             if cam_in.size != int(rc.size):
@@ -365,6 +385,8 @@ class SAFEHairReconstruct(io.ComfyNode):
             zn = model.sample_latent(cond, steps, cfg_scale, generator=gen)
             pred = model.decode(model.denormalize(zn))
             act = pred["occ"][0] > tau
+            if not bool(act.any()):
+                raise ValueError(f"SAFE-Hair Reconstruct: no active strands at min_occupancy={tau}; lower min_occupancy.")
             rec = dict(pts=pred["pts"][0][act], fol_idx=pred["fol_idx"][act], uv=model.decoder.fol_uv[act],
                        occ=pred["occ"][0][act], desc=pred["desc"][0][act], vis=cond["vis"][0, 0].reshape(-1))
             if bank is not None and curl_gain > 0:
@@ -462,16 +484,19 @@ class SAFEHairReconstruct(io.ComfyNode):
                              float(cfg.infer.guide_beta), formats=("npz", "ply", "obj"), meta=meta, colors=colors)
         prev_path = prefix + "_preview.jpg"
         preview(model, rc, p["img"], overlay, raw_pts, pts, cam_in, prev_path)
-        prev = torch.from_numpy(np.array(cv2.imread(prev_path)[:, :, ::-1])).float().unsqueeze(0) / 255.0
+        prev = torch.from_numpy(np.asarray(Image.open(prev_path).convert("RGB"))).float().unsqueeze(0) / 255.0
 
         mesh = strand_tube_mesh(pts.cpu().numpy(), colors.cpu().numpy(), max_strands=int(mesh_strands), max_points=int(mesh_points))
         return io.NodeOutput(prev, mesh, Types.File3D(files["obj"]))
 
 
 def _find_blender(blender_path):
+    if blender_path and blender_path.strip():
+        candidate = os.path.expanduser(blender_path.strip().strip('"'))
+        if not os.path.isfile(candidate):
+            raise FileNotFoundError(f"Blender executable not found: {candidate}")
+        return candidate
     candidates = []
-    if blender_path:
-        candidates.append(os.path.expanduser(blender_path.strip().strip('"')))
     env_path = os.environ.get("BLENDER_PATH")
     if env_path:
         candidates.append(os.path.expanduser(env_path.strip().strip('"')))
@@ -528,7 +553,7 @@ class SAFEHairSaveAlembic(io.ComfyNode):
                 io.Float.Input("scale", default=0.001, min=0.000001, max=1000.0, step=0.001,
                                tooltip="Масштаб из миллиметров в единицы файла: 0.001 — метры (Blender), 0.1 — сантиметры (как в игровом .hair.abc), 1.0 — миллиметры."),
                 io.Combo.Input("up_axis", options=["Y-up", "Z-up"], default="Y-up",
-                               tooltip="Ориентация осей в .abc: Y-up — как в игровом .hair.abc; Z-up — вертикаль Blender (совпадает с импортом GLB в Blender)."),
+                               tooltip="Оси координат в самом .abc: Y-up — стандартный Alembic (импорт в Blender совпадает с GLB); Z-up — как в приложенном игровом .hair.abc (Z вверх в файле, для движков с Z-up)."),
                 io.String.Input("blender_path", default="",
                                 tooltip="Путь к blender.exe (Blender 4.3+). Пусто — автоопределение: BLENDER_PATH, PATH, стандартные папки установки."),
             ],
@@ -537,10 +562,12 @@ class SAFEHairSaveAlembic(io.ComfyNode):
 
     @classmethod
     def execute(cls, hair, filename_prefix="3d/safehair", radius_mm=0.08, scale=0.001, up_axis="Y-up", blender_path=""):
-        points = _hair_tube_strands(hair) * float(scale)
+        abc_points = _hair_tube_strands(hair) * float(scale)
         if up_axis == "Z-up":
-            points = np.stack([points[..., 0], -points[..., 2], points[..., 1]], axis=-1)
-        points = np.ascontiguousarray(points, dtype=np.float32)
+            abc_points = np.stack([abc_points[..., 0], -abc_points[..., 2], abc_points[..., 1]], axis=-1)
+        # Blender's Alembic exporter writes Z-up Blender points as Y-up: (x, y, z) -> (x, z, -y).
+        points = np.ascontiguousarray(
+            np.stack([abc_points[..., 0], -abc_points[..., 2], abc_points[..., 1]], axis=-1), dtype=np.float32)
         radii = np.full(points.shape[:2], max(float(radius_mm), 0.0) * float(scale), dtype=np.float32)
         strands, strand_points = points.shape[:2]
 
@@ -559,8 +586,13 @@ class SAFEHairSaveAlembic(io.ComfyNode):
                 "--python", _BLENDER_EXPORT_SCRIPT, "--", data_path, out_path, "SAFE_Hair",
             ]
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                                  timeout=600, creationflags=flags)
+            try:
+                proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                      timeout=600, creationflags=flags)
+            except subprocess.TimeoutExpired:
+                if os.path.isfile(out_path):
+                    os.remove(out_path)
+                raise RuntimeError("Blender Alembic export timed out after 600 seconds") from None
         if proc.returncode != 0 or not os.path.isfile(out_path) or os.path.getsize(out_path) == 0:
             if os.path.isfile(out_path):
                 os.remove(out_path)
