@@ -52,8 +52,8 @@ _MEDIAPIPE_68 = [
     336, 296, 334, 293, 300,
     168, 197, 195, 4,
     98, 240, 2, 460, 327,
-    247, 29, 28, 173, 158, 144,
-    398, 258, 259, 467, 387, 385,
+    33, 160, 158, 133, 153, 144,
+    362, 385, 387, 263, 373, 380,
     61, 74, 72, 11, 302, 270, 291, 321, 405, 17, 181, 91,
     61, 41, 12, 271, 291, 403, 15, 179,
 ]
@@ -78,7 +78,9 @@ def _gnm_model_options() -> list[str]:
     for name in folder_paths.get_filename_list("gnm"):
         norm = name.replace("\\", "/")
         if norm.lower().endswith(".npz") and os.path.basename(norm).lower() not in _GNM_HELPER_FILES:
-            options.append(norm)
+            for option in (name, norm):
+                if option not in options:
+                    options.append(option)
     return options
 
 
@@ -226,15 +228,20 @@ def _tddfa_68(img: np.ndarray) -> np.ndarray | None:
 
 
 def _detect_view_points(image: torch.Tensor) -> tuple[np.ndarray, np.ndarray, str]:
-    try:
-        points, img = _detect_face_points(image)
-        return points, img, "mediapipe"
-    except ValueError as mp_error:
-        img = (image[0].clamp(0, 1) * 255).round().to(torch.uint8).cpu().numpy()
-        points = _tddfa_68(img)
-        if points is None:
-            raise mp_error
-        return points, img, "tddfa"
+    mp_error = None
+    if os.path.isfile(FACE_LANDMARKER_PATH):
+        try:
+            points, img = _detect_face_points(image)
+            return points, img, "mediapipe"
+        except (ValueError, RuntimeError, OSError) as e:
+            mp_error = e
+    else:
+        mp_error = FileNotFoundError(f"MediaPipe face landmarker not found: {FACE_LANDMARKER_PATH}")
+    img = (image[0].clamp(0, 1) * 255).round().to(torch.uint8).cpu().numpy()
+    points = _tddfa_68(img)
+    if points is None:
+        raise mp_error
+    return points, img, "tddfa"
 
 
 def _landmark_data(gnm: gnm_numpy.GNM, kind: str, dense: bool):
@@ -332,8 +339,9 @@ def _fit_gnm_to_landmarks(gnm: gnm_numpy.GNM, view_specs: list[dict], iters: int
         obs_n = (obs - obs_mean) / face_scale
         ok, rvec, tvec = cv2.solvePnP(data["lm_tpl"][valid].astype(np.float64), obs_n[valid].astype(np.float64),
                                       K, None, flags=cv2.SOLVEPNP_EPNP)
-        ok, rvec, tvec = cv2.solvePnP(data["lm_tpl"][valid].astype(np.float64), obs_n[valid].astype(np.float64),
-                                      K, None, rvec, tvec, useExtrinsicGuess=True, flags=cv2.SOLVEPNP_ITERATIVE)
+        if ok:
+            ok, rvec, tvec = cv2.solvePnP(data["lm_tpl"][valid].astype(np.float64), obs_n[valid].astype(np.float64),
+                                          K, None, rvec, tvec, useExtrinsicGuess=True, flags=cv2.SOLVEPNP_ITERATIVE)
         if not ok:
             raise RuntimeError("GNM Head Fit Image: failed to estimate initial head pose")
         views.append(dict(
@@ -451,7 +459,7 @@ def _draw_fit_preview(img: np.ndarray, obs: np.ndarray, proj: np.ndarray) -> np.
     for x, y in obs:
         cv2.circle(canvas, (int(round(float(x))), int(round(float(y)))), r + 1, (0, 255, 0), 1)
     for x, y in proj:
-        cv2.circle(canvas, (int(round(float(x))), int(round(float(y)))), r, (255, 60, 30), -1)
+        cv2.circle(canvas, (int(round(float(x))), int(round(float(y)))), r, (30, 60, 255), -1)
     return canvas
 
 
