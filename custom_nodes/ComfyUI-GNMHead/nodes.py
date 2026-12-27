@@ -294,30 +294,35 @@ def _fit_gnm_to_landmarks(gnm: gnm_numpy.GNM, view_specs: list[dict], iters: int
     expr_dim = cache[(view_specs[0]["kind"], view_specs[0]["dense"])]["expr_basis"].shape[0]
     identity = torch.zeros(id_dim, dtype=torch.float32, device=device, requires_grad=True)
     expression = torch.zeros(expr_dim, dtype=torch.float32, device=device, requires_grad=True)
-    pose_params = [p for v in views for p in (v["rotvec"], v["trans"])]
+    front_views = [v for v in views if v["is_front"]]
+    extra_views = [v for v in views if not v["is_front"]]
+    pose_params = [p for v in front_views for p in (v["rotvec"], v["trans"])]
     groups = [dict(params=pose_params, lr=0.01), dict(params=[identity], lr=0.03)]
     if fit_expression:
         groups.append(dict(params=[expression], lr=0.02))
     opt = torch.optim.Adam(groups)
 
-    def project(view, with_expression):
-        landmarks = view["lm_tpl_t"] + torch.einsum("i,ilc->lc", identity, view["id_t"])
+    def project(view, identity_t, expression_t=None, with_expression=False):
+        landmarks = view["lm_tpl_t"] + torch.einsum("i,ilc->lc", identity_t, view["id_t"])
         if with_expression:
-            landmarks = landmarks + torch.einsum("e,elc->lc", expression, view["expr_t"])
+            landmarks = landmarks + torch.einsum("e,elc->lc", expression_t, view["expr_t"])
         R = _axis_angle_to_matrix(view["rotvec"])
         Xc = landmarks @ R.T + view["trans"]
         proj = f_n * Xc[:, :2] / Xc[:, 2].clamp_min(1e-4)[:, None]
         return Xc, R, proj
 
+    def view_loss(view, Xc, R, proj):
+        w = view["weights_t"]
+        if view["normals_t"] is not None:
+            vis = ((view["normals_t"] @ R.T) * (-Xc)).sum(-1) > 0
+            w = w * (0.05 + 0.95 * vis.float())
+        return (w * (proj - view["obs_t"]).pow(2).sum(-1)).sum() / w.sum().clamp_min(1e-3)
+
     for _ in range(iters):
         losses = []
-        for view in views:
-            Xc, R, proj = project(view, fit_expression and view["is_front"])
-            w = view["weights_t"]
-            if view["normals_t"] is not None:
-                vis = ((view["normals_t"] @ R.T) * (-Xc)).sum(-1) > 0
-                w = w * (0.05 + 0.95 * vis.float())
-            losses.append((w * (proj - view["obs_t"]).pow(2).sum(-1)).sum() / w.sum().clamp_min(1e-3))
+        for view in front_views:
+            Xc, R, proj = project(view, identity, expression, fit_expression)
+            losses.append(view_loss(view, Xc, R, proj))
         loss = torch.stack(losses).mean() + 1e-3 * identity.pow(2).mean()
         if fit_expression:
             loss = loss + 0.03 * expression.pow(2).mean()
@@ -325,10 +330,25 @@ def _fit_gnm_to_landmarks(gnm: gnm_numpy.GNM, view_specs: list[dict], iters: int
         loss.backward()
         opt.step()
 
+    if extra_views:
+        # Side/profile views only solve their pose/camera; identity and expression come from the front view.
+        fixed_identity = identity.detach()
+        extra_opt = torch.optim.Adam([p for v in extra_views for p in (v["rotvec"], v["trans"])], lr=0.01)
+        for _ in range(iters):
+            losses = []
+            for view in extra_views:
+                Xc, R, proj = project(view, fixed_identity)
+                losses.append(view_loss(view, Xc, R, proj))
+            loss = torch.stack(losses).mean()
+            extra_opt.zero_grad()
+            loss.backward()
+            extra_opt.step()
+
     with torch.no_grad():
         proj_list = []
         for view in views:
-            _, _, proj = project(view, fit_expression and view["is_front"])
+            identity_t = identity if view["is_front"] else identity.detach()
+            _, _, proj = project(view, identity_t, expression, fit_expression and view["is_front"])
             proj_list.append(proj.cpu().numpy() * view["face_scale"] + view["obs_mean"])
     identity_np = identity.detach().cpu().numpy().astype(np.float32)
     expression_np = (expression.detach().cpu().numpy().astype(np.float32)
@@ -466,9 +486,9 @@ class GNMHeadFitImage(io.ComfyNode):
                 io.Boolean.Input("dense_landmarks", default=True,
                                  tooltip="Использовать 468 плотных точек MediaPipe, привязанных к коже GNM (фронт/3-4); выключено — быстрая подгонка по 68 точкам."),
                 io.Image.Input("image_side", optional=True,
-                               tooltip="Доп. ракурс (3/4 или профиль): общая identity, своя поза/камера; для профиля используется 3DDFA 68."),
+                               tooltip="Доп. ракурс (3/4 или профиль): подгоняет только позу/камеру для предпросмотра, identity берётся с фронта; профиль через 3DDFA 68."),
                 io.Image.Input("image_back", optional=True,
-                               tooltip="Доп. вид сзади: общая identity и своя поза/камера; пропускается, если лицо не найдено."),
+                               tooltip="Доп. вид сзади: подгоняет только позу/камеру; пропускается, если лицо не найдено."),
             ],
             outputs=[
                 GNM_PARAMS.Output(),
@@ -535,28 +555,43 @@ class MeshCombine(io.ComfyNode):
                 io.Mesh.Input("mesh_b", optional=True, tooltip="Второй MESH (например, волосы SAFE-Hair)."),
                 io.Mesh.Input("mesh_c", optional=True, tooltip="Третий MESH (опционально)."),
                 io.Float.Input("scale", default=1.0,
-                               tooltip="Масштаб всех входных мешей перед объединением (для GNM→SAFE-Hair ≈ 992)."),
+                               tooltip="Масштаб всех входных мешей перед объединением."),
                 io.Float.Input("translate_x", default=0.0,
-                               tooltip="Смещение по X после масштабирования (в единицах меша)."),
+                               tooltip="Смещение по X после поворота и масштабирования (в единицах меша)."),
                 io.Float.Input("translate_y", default=0.0,
-                               tooltip="Смещение по Y после масштабирования (для GNM→SAFE-Hair ≈ -234.4)."),
+                               tooltip="Смещение по Y после поворота и масштабирования."),
                 io.Float.Input("translate_z", default=0.0,
-                               tooltip="Смещение по Z после масштабирования (для GNM→SAFE-Hair ≈ -26.9)."),
+                               tooltip="Смещение по Z после поворота и масштабирования."),
+                io.Float.Input("rotate_x", default=0.0,
+                               tooltip="Поворот всех мешей вокруг X в градусах (применяется первым)."),
+                io.Float.Input("rotate_y", default=0.0,
+                               tooltip="Поворот всех мешей вокруг Y в градусах (после X)."),
+                io.Float.Input("rotate_z", default=0.0,
+                               tooltip="Поворот всех мешей вокруг Z в градусах (после X и Y)."),
             ],
             outputs=[io.Mesh.Output()],
         )
 
     @classmethod
     def execute(cls, mesh_a, mesh_b=None, mesh_c=None, scale=1.0,
-                translate_x=0.0, translate_y=0.0, translate_z=0.0):
+                translate_x=0.0, translate_y=0.0, translate_z=0.0,
+                rotate_x=0.0, rotate_y=0.0, rotate_z=0.0):
         meshes = [m for m in (mesh_a, mesh_b, mesh_c) if m is not None]
         device = mesh_a.vertices.device
         has_colors = any(m.vertex_colors is not None for m in meshes)
         vertices, faces, colors = [], [], []
+        rx, ry, rz = (math.radians(v) for v in (rotate_x, rotate_y, rotate_z))
+        Rx = torch.tensor([[1, 0, 0], [0, math.cos(rx), -math.sin(rx)], [0, math.sin(rx), math.cos(rx)]],
+                          dtype=torch.float32, device=device)
+        Ry = torch.tensor([[math.cos(ry), 0, math.sin(ry)], [0, 1, 0], [-math.sin(ry), 0, math.cos(ry)]],
+                          dtype=torch.float32, device=device)
+        Rz = torch.tensor([[math.cos(rz), -math.sin(rz), 0], [math.sin(rz), math.cos(rz), 0], [0, 0, 1]],
+                          dtype=torch.float32, device=device)
+        rotation = Rz @ Ry @ Rx
         count = 0
         for mesh in meshes:
             offset = torch.tensor([translate_x, translate_y, translate_z], dtype=torch.float32, device=mesh.vertices.device)
-            v = (mesh.vertices[0] * scale + offset).to(device)
+            v = ((mesh.vertices[0] @ rotation.T) * scale + offset).to(device)
             vertices.append(v)
             faces.append((mesh.faces[0] + count).to(device))
             if has_colors:
