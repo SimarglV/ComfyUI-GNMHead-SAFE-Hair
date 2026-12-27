@@ -589,9 +589,9 @@ class MeshCombine(io.ComfyNode):
                           dtype=torch.float32, device=device)
         rotation = Rz @ Ry @ Rx
         count = 0
+        offset = torch.tensor([translate_x, translate_y, translate_z], dtype=torch.float32, device=device)
         for mesh in meshes:
-            offset = torch.tensor([translate_x, translate_y, translate_z], dtype=torch.float32, device=mesh.vertices.device)
-            v = ((mesh.vertices[0] @ rotation.T) * scale + offset).to(device)
+            v = ((mesh.vertices[0].to(device) @ rotation.T) * scale + offset).to(device)
             vertices.append(v)
             faces.append((mesh.faces[0] + count).to(device))
             if has_colors:
