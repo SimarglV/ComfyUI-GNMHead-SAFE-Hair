@@ -1,4 +1,4 @@
-from .nodes import ConformHeadToTemplate, GNMExpressionSample, GNMHeadFitImage, GNMHeadGenerate, GNMHeadLoad, GNMIdentitySample, MeshCombine
+from .nodes import AttachHairToHead, GNMExpressionSample, GNMHeadFitImage, GNMHeadGenerate, GNMHeadLoad, GNMIdentitySample, MeshCombine
 
 NODE_CLASS_MAPPINGS = {
     "GNMHeadLoad": GNMHeadLoad,
@@ -6,7 +6,7 @@ NODE_CLASS_MAPPINGS = {
     "GNMHeadFitImage": GNMHeadFitImage,
     "GNMExpressionSample": GNMExpressionSample,
     "GNMIdentitySample": GNMIdentitySample,
-    "ConformHeadToTemplate": ConformHeadToTemplate,
+    "AttachHairToHead": AttachHairToHead,
     "MeshCombine": MeshCombine,
 }
 
@@ -16,6 +16,6 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "GNMHeadFitImage": "GNM Head Fit Image",
     "GNMExpressionSample": "GNM Expression Sample",
     "GNMIdentitySample": "GNM Identity Sample",
-    "ConformHeadToTemplate": "Conform Head To Hair Template",
+    "AttachHairToHead": "Attach Hair To Head",
     "MeshCombine": "Combine Meshes (MESH)",
 }

@@ -627,45 +627,65 @@ class GNMHeadFitImage(io.ComfyNode):
         return io.NodeOutput({"identity": identity, "expression": expression * expression_strength}, _join_previews(canvases))
 
 
-class ConformHeadToTemplate(io.ComfyNode):
+class AttachHairToHead(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(
-            node_id="ConformHeadToTemplate",
-            display_name="Conform Head To Hair Template",
+            node_id="AttachHairToHead",
+            display_name="Attach Hair To Head",
             category=CATEGORY,
-            description="Blend the scalp/back of the aligned GNM head onto the SAFE-Hair template surface so hair roots sit on the head; the face and ears keep the fitted identity.",
+            description="Pull hair root rings onto the head surface and smoothly bend the proximal strand sections toward the head. The head mesh is not modified.",
             inputs=[
-                io.Mesh.Input("mesh", tooltip="MESH головы GNM уже в мм-пространстве шаблона SAFE-Hair (после Combine Meshes с масштабом/поворотом)."),
-                GNM_HEAD.Input("gnm", tooltip="Загруженная модель GNM Head (нужна для маски лица/ушей)."),
+                io.Mesh.Input("head", tooltip="MESH головы (не изменяется; должен быть в том же пространстве, что и волосы)."),
+                io.Mesh.Input("hair", tooltip="MESH волос из SAFE-Hair (трубки прядей, strand-major раскладка)."),
+                io.Float.Input("pull_length", default=25.0, min=0.0, max=200.0, step=1.0,
+                               tooltip="Длина участка пряди от корня (мм), на котором плавно затухает смещение к голове; 0 — только корневое кольцо."),
                 io.Float.Input("strength", default=1.0, min=0.0, max=1.0, step=0.05,
-                               tooltip="Сила подгонки скальпа/затылка к шаблону SAFE-Hair: 1 — полностью притянуть, 0 — отключить."),
+                               tooltip="Сила притяжения корней к поверхности головы: 1 — полностью, 0 — отключить."),
             ],
             outputs=[io.Mesh.Output()],
         )
 
     @classmethod
-    def execute(cls, mesh, gnm, strength=1.0):
-        tpl_path = os.path.join(folder_paths.models_dir, "safe_hair", "usc_template.npz")
-        if not os.path.isfile(tpl_path) or strength <= 0:
-            return io.NodeOutput(mesh)
-        data = np.load(tpl_path)
-        template = trimesh.Trimesh(data["vertices"], data["faces"], process=False)
-        device = mesh.vertices.device
-        v = mesh.vertices[0].detach().cpu().numpy().astype(np.float64)
-        allowed = np.zeros(v.shape[0], dtype=bool)
-        allowed[gnm.vertex_group_indices("skin_exterior")] = True
-        protect = np.zeros(v.shape[0], dtype=bool)
-        for group in ("hockey_mask", "ears"):
-            protect[gnm.vertex_group_indices(group)] = True
-        allowed &= ~protect
-        closest, dist, _ = trimesh.proximity.closest_point(template, v)
-        bounds = template.bounds
-        ok = allowed & (dist <= 35.0) & (v[:, 1] > -25.0)
-        w = np.where(ok, float(strength), 0.0)[:, None]
-        new_v = torch.from_numpy((v * (1.0 - w) + closest * w).astype(np.float32)).to(device)
-        colors = mesh.vertex_colors.clone() if mesh.vertex_colors is not None else None
-        return io.NodeOutput(io.Mesh.Type(vertices=new_v[None], faces=mesh.faces.clone(), vertex_colors=colors))
+    def execute(cls, head, hair, pull_length=25.0, strength=1.0):
+        if strength <= 0:
+            return io.NodeOutput(hair)
+        verts = hair.vertices[0]
+        V = int(verts.shape[0])
+        F = int(hair.faces.shape[1])
+        numer = V - F // 2
+        if F % 2 or numer % 3 or numer <= 0:
+            return io.NodeOutput(hair)
+        S = numer // 3
+        if S <= 0 or V % (3 * S):
+            return io.NodeOutput(hair)
+        T = V // (3 * S)
+        if T < 2 or F != 6 * S * (T - 1):
+            return io.NodeOutput(hair)
+        device = verts.device
+        layout = verts.detach().cpu().numpy().astype(np.float64).reshape(S, T, 3, 3)
+        centers = layout.mean(axis=2)
+        roots = centers[:, 0, :]
+        head_np = head.vertices[0].detach().cpu().numpy().astype(np.float64)
+        faces_np = head.faces[0].detach().cpu().numpy().astype(np.int64)
+        head_mesh = trimesh.Trimesh(head_np, faces_np, process=False)
+        closest, _, _ = trimesh.proximity.closest_point(head_mesh, roots)
+        center = head_mesh.bounds.mean(0)
+        outward = closest - center
+        outward = outward / (np.linalg.norm(outward, axis=1, keepdims=True) + 1e-9)
+        target = closest + outward * 0.2
+        disp = (target - roots) * float(strength)
+        seg = np.linalg.norm(centers[:, 1:] - centers[:, :-1], axis=-1)
+        cum = np.concatenate([np.zeros((S, 1)), np.cumsum(seg, axis=1)], axis=1)
+        if pull_length > 0:
+            w = np.clip(1.0 - cum / float(pull_length), 0.0, 1.0) ** 2
+        else:
+            w = np.zeros((S, T))
+            w[:, 0] = 1.0
+        layout = layout + w[:, :, None, None] * disp[:, None, None, :]
+        new_v = torch.from_numpy(layout.reshape(V, 3).astype(np.float32)).to(device)
+        colors = hair.vertex_colors.clone() if hair.vertex_colors is not None else None
+        return io.NodeOutput(io.Mesh.Type(vertices=new_v[None], faces=hair.faces.clone(), vertex_colors=colors))
 
 
 class MeshCombine(io.ComfyNode):

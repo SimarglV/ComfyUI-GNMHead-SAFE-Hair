@@ -243,9 +243,11 @@ def strand_tube_mesh(pts, colors, max_strands=10000, max_points=16, radius=0.8):
         if colors is not None:
             colors = colors[idx]
     pts = _resample_strands(pts, T)
-    p0, p1 = pts[:, :-1], pts[:, 1:]
-    S = p0.shape[0]
-    d = p1 - p0
+    S = pts.shape[0]
+    d = torch.zeros_like(pts)
+    d[:, 1:-1] = pts[:, 2:] - pts[:, :-2]
+    d[:, 0] = pts[:, 1] - pts[:, 0]
+    d[:, -1] = pts[:, -1] - pts[:, -2]
     d = d / (d.norm(dim=-1, keepdim=True) + 1e-9)
     ref = torch.tensor([0.0, 1.0, 0.0], device=d.device)
     use_y = (d * ref).sum(-1, keepdim=True).abs() < 0.9
@@ -253,24 +255,20 @@ def strand_tube_mesh(pts, colors, max_strands=10000, max_points=16, radius=0.8):
     u = torch.nn.functional.normalize(torch.cross(d, ref_vec, dim=-1), dim=-1)
     v = torch.cross(d, u, dim=-1)
     ang = torch.tensor([0.0, 2.0944, 4.1888], device=d.device)
-    # ring offsets per segment: (S, T-1, 3 sides, 3)
     offs = radius * (ang.cos().view(1, 1, 3, 1) * u.unsqueeze(2) + ang.sin().view(1, 1, 3, 1) * v.unsqueeze(2))
-    verts0 = (p0.unsqueeze(2) + offs).reshape(-1, 3)
-    verts1 = (p1.unsqueeze(2) + offs).reshape(-1, 3)
-    verts = torch.cat([verts0, verts1], dim=0)
-    stride = S * (T - 1) * 3
-    base = (torch.arange(S * (T - 1), device=d.device) * 3)[:, None]
-    side = torch.arange(3, device=d.device)[None, :]
-    f0 = base + side
-    f1 = base + (side + 1) % 3
-    faces = torch.stack([f0, f0 + stride, f1 + stride, f0, f1 + stride, f1], dim=-1).reshape(-1, 3)
+    verts = (pts.unsqueeze(2) + offs).reshape(S * T * 3, 3)
+    s_idx = (torch.arange(S, device=d.device) * T * 3)[:, None, None]
+    ring = (torch.arange(T - 1, device=d.device)[None, :, None] * 3)
+    side = torch.arange(3, device=d.device)[None, None, :]
+    f0 = s_idx + ring + side
+    f1 = s_idx + ring + (side + 1) % 3
+    faces = torch.stack([f0, f0 + 3, f1 + 3, f0, f1 + 3, f1], dim=-1).reshape(-1, 3)
     vertex_colors = None
     if colors is not None:
         vc = torch.as_tensor(colors, dtype=torch.float32).to(verts.device)
         if vc.dim() == 3:
             vc = vc.mean(1)
-        vc = vc.repeat_interleave((T - 1) * 3, dim=0)
-        vertex_colors = torch.cat([vc, vc], dim=0)
+        vertex_colors = vc.repeat_interleave(T * 3, dim=0)
     return Types.MESH(vertices=verts.unsqueeze(0), faces=faces.to(torch.int64).unsqueeze(0), vertex_colors=None if vertex_colors is None else vertex_colors.unsqueeze(0))
 
 
