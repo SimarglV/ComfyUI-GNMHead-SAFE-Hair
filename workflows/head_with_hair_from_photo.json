@@ -431,6 +431,7 @@
         true,
         1,
         1000,
+        true,
         true
       ],
       "widgets_values_named": {

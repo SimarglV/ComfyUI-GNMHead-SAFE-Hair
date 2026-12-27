@@ -15,6 +15,7 @@ import mediapipe as mp
 import numpy as np
 import onnxruntime as ort
 import torch
+from PIL import Image
 from mediapipe.tasks import python as mppt
 from mediapipe.tasks.python import vision
 
@@ -37,6 +38,9 @@ SCRFD_ONNX_PATH = os.path.join(GNM_DIR, "det_10g.onnx")
 TDDFA_ONNX_PATH = os.path.join(GNM_DIR, "mb1_120x120.onnx")
 TDDFA_BASE_PATH = os.path.join(GNM_DIR, "tddfa_head_v3.npz")
 SPARSE68_NORMALS_PATH = os.path.join(GNM_DIR, "sparse68_normals.npz")
+FACE_PARSER_DIR = os.path.join(folder_paths.models_dir, "safe_hair", "face_parsing")
+_FACE_LABELS = (1, 2, 3, 4, 5, 6, 7, 10, 11, 12)
+_SILHOUETTE_WEIGHT = 0.35
 
 # MediaPipe FaceMesh landmarks corresponding to the 68 GNM sparse landmarks (iBUG order).
 _MEDIAPIPE_68 = [
@@ -245,6 +249,46 @@ def _landmark_data(gnm: gnm_numpy.GNM, kind: str, dense: bool):
     )
 
 
+def _load_face_parser():
+    from transformers import SegformerForSemanticSegmentation, SegformerImageProcessor
+    model_dir = FACE_PARSER_DIR if os.path.isdir(FACE_PARSER_DIR) else "jonathandinu/face-parsing"
+    device = comfy.model_management.get_torch_device()
+    proc = SegformerImageProcessor.from_pretrained(model_dir)
+    net = SegformerForSemanticSegmentation.from_pretrained(model_dir).to(device).eval()
+    return proc, net, device
+
+
+@torch.no_grad()
+def _face_mask_points(proc, net, device, img_rgb: np.ndarray, n: int = 800) -> np.ndarray | None:
+    x = proc(images=Image.fromarray(img_rgb), return_tensors="pt")["pixel_values"].to(device)
+    prob = net(pixel_values=x).logits.softmax(1)[0]
+    mask = (prob[list(_FACE_LABELS)].sum(0) > 0.5).cpu().numpy().astype(np.uint8)
+    mask = cv2.resize(mask, (img_rgb.shape[1], img_rgb.shape[0]), interpolation=cv2.INTER_NEAREST).astype(bool)
+    ys, xs = np.nonzero(mask)
+    if len(ys) == 0:
+        return None
+    take = np.linspace(0, len(ys) - 1, min(n, len(ys))).astype(np.int64)
+    return np.stack([xs[take], ys[take]], axis=1).astype(np.float32)
+
+
+def _silhouette_data(gnm: gnm_numpy.GNM, count: int = 800):
+    idx = gnm.vertex_group_indices("hockey_mask")
+    idx = idx[np.linspace(0, len(idx) - 1, min(count, len(idx))).astype(np.int64)]
+    tpl = np.asarray(gnm.template_vertex_positions, np.float32)[idx]
+    id_b = np.asarray(gnm.vertex_identity_basis, np.float32)[:, idx, :]
+    expr_b = np.asarray(gnm.expression_basis, np.float32)[:, idx, :]
+    return tpl, id_b, expr_b
+
+
+def _identity_prior_weights(gnm: gnm_numpy.GNM) -> np.ndarray:
+    vb = np.asarray(gnm.vertex_identity_basis, np.float32)
+    mirror = vb[:, gnm.mirror_indices, :].copy()
+    mirror[:, :, 0] *= -1
+    anti = np.linalg.norm((vb - mirror) * 0.5, axis=(1, 2))
+    total = np.linalg.norm(vb, axis=(1, 2)) + 1e-9
+    return (1.0 - 0.75 * anti / total).astype(np.float32)
+
+
 def _axis_angle_to_matrix(r: torch.Tensor) -> torch.Tensor:
     theta = r.norm() + 1e-12
     k = r / theta
@@ -287,13 +331,21 @@ def _fit_gnm_to_landmarks(gnm: gnm_numpy.GNM, view_specs: list[dict], iters: int
             trans=torch.tensor(tvec[:, 0], dtype=torch.float32, device=device, requires_grad=True),
             face_scale=face_scale,
             obs_mean=obs_mean,
+            obs_mean_t=torch.tensor(obs_mean, dtype=torch.float32, device=device),
             is_front=spec["is_front"],
+            sil_t=(torch.tensor(spec["sil_pts"], dtype=torch.float32, device=device)
+                   if spec.get("sil_pts") is not None else None),
         ))
 
     id_dim = cache[(view_specs[0]["kind"], view_specs[0]["dense"])]["id_basis"].shape[0]
     expr_dim = cache[(view_specs[0]["kind"], view_specs[0]["dense"])]["expr_basis"].shape[0]
     identity = torch.zeros(id_dim, dtype=torch.float32, device=device, requires_grad=True)
     expression = torch.zeros(expr_dim, dtype=torch.float32, device=device, requires_grad=True)
+    prior_w = torch.tensor(_identity_prior_weights(gnm), dtype=torch.float32, device=device)
+    sil_tpl_np, sil_id_np, sil_expr_np = _silhouette_data(gnm)
+    sil_tpl_t = torch.tensor(sil_tpl_np, dtype=torch.float32, device=device)
+    sil_id_t = torch.tensor(sil_id_np, dtype=torch.float32, device=device)
+    sil_expr_t = torch.tensor(sil_expr_np, dtype=torch.float32, device=device)
     front_views = [v for v in views if v["is_front"]]
     extra_views = [v for v in views if not v["is_front"]]
     pose_params = [p for v in front_views for p in (v["rotvec"], v["trans"])]
@@ -318,12 +370,28 @@ def _fit_gnm_to_landmarks(gnm: gnm_numpy.GNM, view_specs: list[dict], iters: int
             w = w * (0.05 + 0.95 * vis.float())
         return (w * (proj - view["obs_t"]).pow(2).sum(-1)).sum() / w.sum().clamp_min(1e-3)
 
+    def silhouette_loss(view, identity_t, expression_t=None, with_expression=False):
+        if view["sil_t"] is None:
+            return None
+        pts = sil_tpl_t + torch.einsum("i,ilc->lc", identity_t, sil_id_t)
+        if with_expression:
+            pts = pts + torch.einsum("e,elc->lc", expression_t, sil_expr_t)
+        R = _axis_angle_to_matrix(view["rotvec"])
+        Xc = pts @ R.T + view["trans"]
+        proj = f_n * Xc[:, :2] / Xc[:, 2].clamp_min(1e-4)[:, None]
+        proj = proj * view["face_scale"] + view["obs_mean_t"]
+        d2 = torch.cdist(proj, view["sil_t"]).pow(2)
+        chamfer = d2.min(dim=1).values.mean() + d2.min(dim=0).values.mean()
+        return _SILHOUETTE_WEIGHT * chamfer / (view["face_scale"] ** 2)
+
     for _ in range(iters):
         losses = []
         for view in front_views:
             Xc, R, proj = project(view, identity, expression, fit_expression)
-            losses.append(view_loss(view, Xc, R, proj))
-        loss = torch.stack(losses).mean() + 1e-3 * identity.pow(2).mean()
+            vl = view_loss(view, Xc, R, proj)
+            sl = silhouette_loss(view, identity, expression, fit_expression)
+            losses.append(vl + sl if sl is not None else vl)
+        loss = torch.stack(losses).mean() + 1e-3 * (identity.pow(2) * prior_w).mean()
         if fit_expression:
             loss = loss + 0.03 * expression.pow(2).mean()
         opt.zero_grad()
@@ -338,7 +406,9 @@ def _fit_gnm_to_landmarks(gnm: gnm_numpy.GNM, view_specs: list[dict], iters: int
             losses = []
             for view in extra_views:
                 Xc, R, proj = project(view, fixed_identity)
-                losses.append(view_loss(view, Xc, R, proj))
+                vl = view_loss(view, Xc, R, proj)
+                sl = silhouette_loss(view, fixed_identity)
+                losses.append(vl + sl if sl is not None else vl)
             loss = torch.stack(losses).mean()
             extra_opt.zero_grad()
             loss.backward()
@@ -485,6 +555,8 @@ class GNMHeadFitImage(io.ComfyNode):
                              tooltip="Количество итераций оптимизации identity/expression/позы; больше — точнее, но дольше."),
                 io.Boolean.Input("dense_landmarks", default=True,
                                  tooltip="Использовать 468 плотных точек MediaPipe, привязанных к коже GNM (фронт/3-4); выключено — быстрая подгонка по 68 точкам."),
+                io.Boolean.Input("use_silhouette", default=True,
+                                 tooltip="Подгонять форму лица по маске кожи (Segformer): контур скул/челюсти/лба, помогает силуэту и асимметрии."),
                 io.Image.Input("image_side", optional=True,
                                tooltip="Доп. ракурс (3/4 или профиль): подгоняет только позу/камеру для предпросмотра, identity берётся с фронта; профиль через 3DDFA 68."),
                 io.Image.Input("image_back", optional=True,
@@ -498,10 +570,16 @@ class GNMHeadFitImage(io.ComfyNode):
 
     @classmethod
     def execute(cls, image, gnm, fit_expression=True, expression_strength=1.0, iters=500, dense_landmarks=True,
-                image_side=None, image_back=None):
+                use_silhouette=True, image_side=None, image_back=None):
         dense = bool(dense_landmarks) and os.path.isfile(DENSE_LANDMARK_FILE)
         if dense_landmarks and not dense:
             logging.warning("GNM Head Fit Image: %s not found, falling back to 68 landmarks", DENSE_LANDMARK_FILE)
+        parser = None
+        if use_silhouette:
+            try:
+                parser = _load_face_parser()
+            except Exception as e:
+                logging.warning("GNM Head Fit Image: face parser unavailable, silhouette disabled: %s", e)
         frames = [image[:1]]
         for extra in (image_side, image_back):
             if extra is not None:
@@ -515,6 +593,12 @@ class GNMHeadFitImage(io.ComfyNode):
                     raise
                 logging.warning("GNM Head Fit Image: skipped extra view %d: %s", vi + 1, e)
                 continue
+            sil_pts = None
+            if parser is not None:
+                try:
+                    sil_pts = _face_mask_points(*parser, img)
+                except Exception as e:
+                    logging.warning("GNM Head Fit Image: silhouette mask failed: %s", e)
             if kind == "tddfa":
                 obs = points
                 preview_obs, keep = obs, None
@@ -525,7 +609,7 @@ class GNMHeadFitImage(io.ComfyNode):
                 obs = points[_MEDIAPIPE_68]
                 preview_obs, keep = obs, None
             views.append(dict(obs=obs, kind=kind, dense=dense if kind == "mediapipe" else False,
-                              is_front=(len(views) == 0)))
+                              is_front=(len(views) == 0), sil_pts=sil_pts))
             imgs.append(img)
             previews.append((preview_obs, keep))
         with torch.inference_mode(False), torch.enable_grad():
