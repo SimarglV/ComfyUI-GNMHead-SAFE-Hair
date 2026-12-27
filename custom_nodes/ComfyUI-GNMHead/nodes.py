@@ -15,6 +15,7 @@ import mediapipe as mp
 import numpy as np
 import onnxruntime as ort
 import torch
+import trimesh
 from PIL import Image
 from mediapipe.tasks import python as mppt
 from mediapipe.tasks.python import vision
@@ -624,6 +625,47 @@ class GNMHeadFitImage(io.ComfyNode):
                 obs_show, proj_show = preview_obs, proj[keep]
             canvases.append(_draw_fit_preview(img, obs_show, proj_show))
         return io.NodeOutput({"identity": identity, "expression": expression * expression_strength}, _join_previews(canvases))
+
+
+class ConformHeadToTemplate(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="ConformHeadToTemplate",
+            display_name="Conform Head To Hair Template",
+            category=CATEGORY,
+            description="Blend the scalp/back of the aligned GNM head onto the SAFE-Hair template surface so hair roots sit on the head; the face and ears keep the fitted identity.",
+            inputs=[
+                io.Mesh.Input("mesh", tooltip="MESH головы GNM уже в мм-пространстве шаблона SAFE-Hair (после Combine Meshes с масштабом/поворотом)."),
+                GNM_HEAD.Input("gnm", tooltip="Загруженная модель GNM Head (нужна для маски лица/ушей)."),
+                io.Float.Input("strength", default=1.0, min=0.0, max=1.0, step=0.05,
+                               tooltip="Сила подгонки скальпа/затылка к шаблону SAFE-Hair: 1 — полностью притянуть, 0 — отключить."),
+            ],
+            outputs=[io.Mesh.Output()],
+        )
+
+    @classmethod
+    def execute(cls, mesh, gnm, strength=1.0):
+        tpl_path = os.path.join(folder_paths.models_dir, "safe_hair", "usc_template.npz")
+        if not os.path.isfile(tpl_path) or strength <= 0:
+            return io.NodeOutput(mesh)
+        data = np.load(tpl_path)
+        template = trimesh.Trimesh(data["vertices"], data["faces"], process=False)
+        device = mesh.vertices.device
+        v = mesh.vertices[0].detach().cpu().numpy().astype(np.float64)
+        protect = np.zeros(v.shape[0], dtype=bool)
+        for group in ("hockey_mask", "ears"):
+            try:
+                protect[gnm.vertex_group_indices(group)] = True
+            except Exception:
+                pass
+        closest, dist, _ = trimesh.proximity.closest_point(template, v)
+        bounds = template.bounds
+        ok = (~protect) & (dist <= 45.0) & (v[:, 1] > bounds[0][1] - 5.0)
+        w = np.where(ok, float(strength), 0.0)[:, None]
+        new_v = torch.from_numpy((v * (1.0 - w) + closest * w).astype(np.float32)).to(device)
+        colors = mesh.vertex_colors.clone() if mesh.vertex_colors is not None else None
+        return io.NodeOutput(io.Mesh.Type(vertices=new_v[None], faces=mesh.faces.clone(), vertex_colors=colors))
 
 
 class MeshCombine(io.ComfyNode):

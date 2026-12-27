@@ -1,8 +1,8 @@
 {
   "id": "7f3c1d8e-4b2a-4c9f-9d21-5a6e8b0c3f47",
   "revision": 0,
-  "last_node_id": 13,
-  "last_link_id": 13,
+  "last_node_id": 16,
+  "last_link_id": 19,
   "nodes": [
     {
       "id": 1,
@@ -325,7 +325,8 @@
           "type": "GNM_HEAD",
           "links": [
             3,
-            12
+            12,
+            19
           ]
         }
       ],
@@ -663,7 +664,7 @@
           "name": "MESH",
           "type": "MESH",
           "links": [
-            7
+            18
           ]
         }
       ],
@@ -1025,13 +1026,58 @@
       "outputs": [],
       "title": "Как пользоваться",
       "widgets_values": [
-        "## Голова + причёска из фото\n1. Загрузите портрет в **Load Image** (лицо анфас, волосы хорошо видны).\n2. **GNM Head Fit Image** находит 468 (плотных) лицевых точек MediaPipe, сопоставляет их с поверхностью GNM и подгоняет личность/выражение под лицо на фото (dense_landmarks=True; выключите для быстрой 68-точечной подгонки). Зелёные кружки — точки на фото, красные — проекция GNM. `fit_expression` — подгонять выражение; `expression_strength` — усилить/ослабить; `iters` — итерации оптимизации.\n3. **SAFE-Hair Reconstruct** строит причёску по фото (~40–60 с). `refine` подгоняет пряди под маску волос; `seed = -1` — дефолт чекпоинта.\n4. Голова GNM переводится в мм-пространство шаблона SAFE-Hair (`scale 1217.2`, `translate (-1.4, -326, -72.2)`, `rotate (4.37, -0.95, -0.36)`) и совмещается с волосами во втором **Combine Meshes**.\n5. Результат — `output/3d/head_with_hair_*.glb`; полный OBJ волос сохраняется рядом как `output/safehair_*.obj`."
+        "## Голова + причёска из фото\n1. Загрузите портрет в **Load Image** (лицо анфас, волосы хорошо видны).\n2. **GNM Head Fit Image** находит 468 (плотных) лицевых точек MediaPipe, сопоставляет их с поверхностью GNM и подгоняет личность/выражение под лицо на фото (dense_landmarks=True; выключите для быстрой 68-точечной подгонки). Зелёные кружки — точки на фото, красные — проекция GNM. `fit_expression` — подгонять выражение; `expression_strength` — усилить/ослабить; `iters` — итерации оптимизации.\n3. **SAFE-Hair Reconstruct** строит причёску по фото (~40–60 с). `refine` подгоняет пряди под маску волос; `seed = -1` — дефолт чекпоинта.\n4. Голова GNM переводится в мм-пространство шаблона SAFE-Hair (`scale 1217.2`, `translate (-1.4, -326, -72.2)`, `rotate (4.37, -0.95, -0.36)`) и совмещается с волосами во втором **Combine Meshes**.\n5. Результат — `output/3d/head_with_hair_*.glb`; полный OBJ волос сохраняется рядом как `output/safehair_*.obj`.\n6. **Conform Head To Hair Template** подтягивает скальп/затылок головы к поверхности шаблона SAFE-Hair (лицо и уши сохраняют identity), чтобы корни волос не отходили от головы."
       ],
       "widgets_values_named": {
         "text": "## Голова + причёска из фото\n1. Загрузите портрет в **Load Image** (лицо анфас, волосы хорошо видны).\n2. **GNM Head Fit Image** находит 68 лицевых точек (MediaPipe) и подгоняет личность и выражение GNM под лицо на фото. Зелёные кружки — точки на фото, красные — проекция GNM. `fit_expression` — подгонять выражение; `expression_strength` — усилить/ослабить; `iters` — итерации оптимизации.\n3. **SAFE-Hair Reconstruct** строит причёску по фото (~40–60 с). `refine` подгоняет пряди под маску волос; `seed = -1` — дефолт чекпоинта.\n4. Голова GNM переводится в мм-пространство шаблона SAFE-Hair (`scale 992`, `translate_y -234.4`, `translate_z -26.9`) и совмещается с волосами во втором **Combine Meshes**.\n5. Результат — `output/3d/head_with_hair_*.glb`; полный OBJ волос сохраняется рядом как `output/safehair_*.obj`."
       },
       "color": "#432",
       "bgcolor": "#653"
+    },
+    {
+      "id": 16,
+      "type": "ConformHeadToTemplate",
+      "pos": [
+        840,
+        140
+      ],
+      "size": [
+        340,
+        160
+      ],
+      "flags": {},
+      "order": 8,
+      "mode": 0,
+      "inputs": [
+        {
+          "localized_name": "mesh",
+          "name": "mesh",
+          "type": "MESH",
+          "link": 18
+        },
+        {
+          "localized_name": "gnm",
+          "name": "gnm",
+          "type": "GNM_HEAD",
+          "link": 19
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "MESH",
+          "name": "MESH",
+          "type": "MESH",
+          "links": [
+            7
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "ConformHeadToTemplate"
+      },
+      "widgets_values": [
+        1.0
+      ]
     }
   ],
   "links": [
@@ -1085,7 +1131,7 @@
     ],
     [
       7,
-      7,
+      16,
       0,
       8,
       0,
@@ -1138,6 +1184,22 @@
       8,
       5,
       "MESH"
+    ],
+    [
+      18,
+      7,
+      0,
+      16,
+      0,
+      "MESH"
+    ],
+    [
+      19,
+      4,
+      0,
+      16,
+      1,
+      "GNM_HEAD"
     ]
   ],
   "groups": [
