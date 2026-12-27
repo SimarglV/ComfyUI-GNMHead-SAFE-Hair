@@ -966,6 +966,8 @@ class GNMBlendShapeStudio(io.ComfyNode):
             GNM_PARAMS.Input("identity", optional=True, tooltip="Коэффициенты личности (выход GNM Head Fit Image / GNM Identity Sample); пусто — шаблон."),
             GNM_PARAMS.Input("expression", optional=True, tooltip="Базовое выражение (выход GNM Head Fit Image / GNM Expression Sample); слайдеры добавляются к нему."),
             io.Mesh.Input("hair", optional=True, tooltip="MESH волос из SAFE-Hair (в мм-пространстве шаблона SAFE-Hair). Голова выравнивается, корни волос притягиваются к голове; привязанные волосы доступны на выходе hair_mesh для экспорта в Alembic."),
+            io.Mesh.Input("brows", optional=True, tooltip="MESH бровей из GNM Generate Brows & Lashes (мм-пространство SAFE-Hair); добавляется в 3D-превью и GLB отдельным объектом GNM_Brows."),
+            io.Mesh.Input("lashes", optional=True, tooltip="MESH ресниц из GNM Generate Brows & Lashes (мм-пространство SAFE-Hair); добавляется в 3D-превью и GLB отдельным объектом GNM_Lashes."),
             io.String.Input("filename_prefix", default="3d/gnm_blendshape", tooltip="Префикс файла GLB в output (с morph targets / Shape Keys для Blender)."),
         ]
         for name, label in _BLEND_SHAPES:
@@ -975,19 +977,19 @@ class GNMBlendShapeStudio(io.ComfyNode):
             node_id="GNMBlendShapeStudio",
             display_name="GNM Blend Shape Studio",
             category=CATEGORY,
-            description="Interactive 3D preview with real-time GNM expression blend shapes; saves GLB with morph targets (Blender Shape Keys) and optional SAFE-Hair hair.",
+            description="Interactive 3D preview with real-time GNM expression blend shapes; saves GLB with morph targets (Blender Shape Keys) and optional SAFE-Hair hair, brows, lashes.",
             search_aliases=["gnm", "blend shape", "morph", "expression", "preview", "shape keys"],
             is_output_node=True,
             inputs=inputs,
             outputs=[
-                io.Mesh.Output(tooltip="Итоговый MESH (голова + волосы) с текущими весами Blend Shape, в мм-пространстве SAFE-Hair."),
+                io.Mesh.Output(tooltip="Итоговый MESH (голова + волосы + брови + ресницы) с текущими весами Blend Shape, в мм-пространстве SAFE-Hair."),
                 io.Mesh.Output(display_name="hair_mesh", tooltip="Привязанные к голове волосы (трубки прядей) — подключается к SAFE-Hair Save Alembic (ABC)."),
             ],
         )
 
     @classmethod
     def execute(cls, gnm, identity=None, expression=None, hair=None, filename_prefix="3d/gnm_blendshape",
-                **weights):
+                brows=None, lashes=None, **weights):
         id_vec = (np.asarray(identity["identity"], np.float32)
                   if identity and identity.get("identity") is not None else np.zeros(gnm.identity_dim, np.float32))
         ex_vec = (np.asarray(expression["expression"], np.float32)
@@ -1028,18 +1030,36 @@ class GNMBlendShapeStudio(io.ComfyNode):
             morph_targets=morph_targets, target_names=target_names, weights=w,
             material="GNM_Skin",
         )]
+
+        def layer_arrays(mesh, fallback):
+            if mesh is None:
+                return None
+            verts = mesh.vertices[0].detach().cpu().numpy().astype(np.float32)
+            faces = mesh.faces[0].detach().cpu().numpy().astype(np.int64)
+            if mesh.vertex_colors is not None:
+                col = mesh.vertex_colors[0].detach().cpu().numpy().astype(np.float32)[:, :3]
+            else:
+                col = np.tile(np.array(fallback, np.float32), (verts.shape[0], 1))
+            return verts, faces, col
+
+        extras = [("GNM_Brows", "GNM_Brows", layer_arrays(brows, (0.10, 0.065, 0.04))),
+                  ("GNM_Lashes", "GNM_Lashes", layer_arrays(lashes, (0.015, 0.012, 0.010)))]
         if hair_v.shape[0]:
             hair_rgba = np.concatenate([hair_col[:, :3], np.ones((hair_col.shape[0], 1), np.float32)], axis=1)
-            colors = np.concatenate([skin_col, hair_rgba], axis=0)
-            faces_all = np.concatenate([head_f, hair_f + head_v.shape[0]], axis=0)
             objects.append(dict(
                 name="SAFE_Hair", positions=hair_v * 0.001,
                 normals=_vertex_normals(hair_v, hair_f), colors=hair_rgba, faces=hair_f,
                 material="SAFE_Hair",
             ))
-        else:
-            colors = skin_col
-            faces_all = head_f
+        for name, material, arr in extras:
+            if arr is None or arr[0].shape[0] == 0:
+                continue
+            verts, faces, col = arr
+            rgba = np.concatenate([col, np.ones((col.shape[0], 1), np.float32)], axis=1)
+            objects.append(dict(
+                name=name, positions=verts * 0.001, normals=_vertex_normals(verts, faces),
+                colors=rgba, faces=faces, material=material,
+            ))
 
         full_output_folder, filename, counter, subfolder, _ = folder_paths.get_save_image_path(
             filename_prefix, folder_paths.get_output_directory())
@@ -1047,7 +1067,26 @@ class GNMBlendShapeStudio(io.ComfyNode):
         _write_blendshape_glb(os.path.join(full_output_folder, out_file), objects)
 
         head_now = head_v + sum(w[i] * deltas_mm[i] for i in range(len(w)))
-        mesh_v = np.concatenate([head_now, hair_v], axis=0)
+        mesh_v_parts = [head_now]
+        mesh_f_parts = [head_f]
+        mesh_c_parts = [skin_col[:, :3]]
+        offset = head_v.shape[0]
+        if hair_v.shape[0]:
+            mesh_v_parts.append(hair_v)
+            mesh_f_parts.append(hair_f + offset)
+            mesh_c_parts.append(hair_col[:, :3])
+            offset += hair_v.shape[0]
+        for _, _, arr in extras:
+            if arr is None or arr[0].shape[0] == 0:
+                continue
+            verts, faces, col = arr
+            mesh_v_parts.append(verts)
+            mesh_f_parts.append(faces + offset)
+            mesh_c_parts.append(col)
+            offset += verts.shape[0]
+        mesh_v = np.concatenate(mesh_v_parts, axis=0)
+        faces_all = np.concatenate(mesh_f_parts, axis=0)
+        colors = np.concatenate(mesh_c_parts, axis=0)
         mesh = io.Mesh.Type(vertices=torch.from_numpy(mesh_v.astype(np.float32))[None],
                             faces=torch.from_numpy(faces_all)[None],
                             vertex_colors=torch.from_numpy(colors[:, :3])[None])

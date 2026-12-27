@@ -20,7 +20,6 @@ app.registerExtension({
         const onNodeCreated = nodeType.prototype.onNodeCreated;
         const onExecuted = nodeType.prototype.onExecuted;
         const onWidgetChanged = nodeType.prototype.onWidgetChanged;
-        const onAdded = nodeType.prototype.onAdded;
 
         nodeType.prototype.onNodeCreated = function () {
             const result = onNodeCreated?.apply(this, arguments);
@@ -31,7 +30,7 @@ app.registerExtension({
             iframe.style.cssText = "width:100%;height:100%;border:none;display:block;";
             iframe.src = `/extensions/${folder}/gnm_blend_viewer.html`;
             container.appendChild(iframe);
-            this.addDOMWidget("gnm_blend_preview", "gnm_blend_preview", container, { getMinHeight: () => 470 });
+            this._gnmContainer = container;
             this._gnmIframe = iframe;
             this._gnmReady = false;
             this._gnmUrl = null;
@@ -77,9 +76,13 @@ app.registerExtension({
                 detachListener();
                 return origRemoved?.apply(this, arguments);
             };
+            const prevOnAdded = this.onAdded;
             this.onAdded = function () {
-                const out = onAdded?.apply(this, arguments);
+                const out = prevOnAdded?.apply(this, arguments);
                 attachListener();
+                if (!this._gnmPreviewWidget && this._gnmContainer) {
+                    this._gnmPreviewWidget = this.addDOMWidget("gnm_blend_preview", "gnm_blend_preview", this._gnmContainer, { getMinHeight: () => 470 });
+                }
                 this._gnmSendMorphs?.();
                 return out;
             };

@@ -7,7 +7,7 @@ Custom ComfyUI nodes for generating a GNM parametric head from a photo and recon
 - `custom_nodes/ComfyUI-GNMHead` — GNM Head nodes:
   - `GNM Head Load`, `GNM Identity Sample`, `GNM Expression Sample`, `GNM Head Generate`;
   - `GNM Head Fit Image` — MediaPipe 468 landmarks for front/3-4 views, 3DDFA 68-landmark fallback for side profile; shared identity, per-view pose/camera, expression from the front image;
-  - `GNM Blend Shape Studio` — real-time interactive 3D preview with GNM expression blend shapes; saves GLB with glTF morph targets (Blender Shape Keys) and separate `GNM_Head` / `SAFE_Hair` objects (`hair_mesh` output exposes the attached hair);
+  - `GNM Blend Shape Studio` — real-time interactive 3D preview with GNM expression blend shapes; optional `hair` / `brows` / `lashes` inputs are shown in the preview; saves GLB with glTF morph targets (Blender Shape Keys) and separate `GNM_Head` / `SAFE_Hair` / `GNM_Brows` / `GNM_Lashes` objects (`hair_mesh` output exposes the attached hair for Alembic);
   - `GNM Generate Brows & Lashes` — procedural brow and upper-eyelash strand meshes from GNM brow/eye landmarks and head surface, in the SAFE-Hair template mm space;
   - `Combine Meshes (MESH)` — aligns GNM head (mm) into the SAFE-Hair template space and merges hair.
 - `custom_nodes/ComfyUI-SAFE-Hair` — SAFE-Hair wrapper (`safehair_nodes.py`) with:
