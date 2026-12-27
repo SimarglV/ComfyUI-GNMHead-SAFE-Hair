@@ -492,9 +492,7 @@ def _vertex_normals(vertices: np.ndarray, faces: np.ndarray) -> np.ndarray:
     return out.astype(np.float32)
 
 
-def _write_blendshape_glb(path: str, positions: np.ndarray, normals: np.ndarray, colors: np.ndarray,
-                          faces: np.ndarray, morph_targets: list[np.ndarray],
-                          target_names: list[str], weights: list[float]) -> None:
+def _write_blendshape_glb(path: str, objects: list[dict]) -> None:
     bin_parts, views, accessors = [], [], []
     offset = 0
 
@@ -514,32 +512,44 @@ def _write_blendshape_glb(path: str, positions: np.ndarray, normals: np.ndarray,
         accessors.append(acc)
         return len(accessors) - 1
 
-    pos_acc = add_accessor(positions.astype(np.float32), "VEC3", 5126, target=34962, minmax=True)
-    nrm_acc = add_accessor(normals.astype(np.float32), "VEC3", 5126, target=34962)
-    col_acc = add_accessor(colors.astype(np.float32), "VEC4", 5126, target=34962)
-    idx_acc = add_accessor(faces.astype(np.uint32).reshape(-1), "SCALAR", 5125, target=34963)
-    targets = []
-    for delta in morph_targets:
-        targets.append({"POSITION": add_accessor(delta.astype(np.float32), "VEC3", 5126, target=34962, minmax=True)})
+    nodes, meshes, materials = [], [], []
+    mat_index = {}
+    for obj in objects:
+        mat_name = obj.get("material", "GNM_BlendShape")
+        if mat_name not in mat_index:
+            mat_index[mat_name] = len(materials)
+            materials.append({
+                "name": mat_name,
+                "pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 1], "metallicFactor": 0.0, "roughnessFactor": 0.75},
+                "doubleSided": True,
+            })
+        pos_acc = add_accessor(obj["positions"].astype(np.float32), "VEC3", 5126, target=34962, minmax=True)
+        nrm_acc = add_accessor(obj["normals"].astype(np.float32), "VEC3", 5126, target=34962)
+        col_acc = add_accessor(obj["colors"].astype(np.float32), "VEC4", 5126, target=34962)
+        idx_acc = add_accessor(obj["faces"].astype(np.uint32).reshape(-1), "SCALAR", 5125, target=34963)
+        prim = {
+            "attributes": {"POSITION": pos_acc, "NORMAL": nrm_acc, "COLOR_0": col_acc},
+            "indices": idx_acc, "material": mat_index[mat_name], "mode": 4,
+        }
+        mesh_def = {"name": obj["name"], "primitives": [prim]}
+        if obj.get("morph_targets"):
+            targets = []
+            for delta in obj["morph_targets"]:
+                targets.append({"POSITION": add_accessor(delta.astype(np.float32), "VEC3", 5126, target=34962, minmax=True)})
+            prim["targets"] = targets
+            mesh_def["weights"] = [float(w) for w in obj.get("weights", [])]
+            mesh_def["extras"] = {"targetNames": list(obj.get("target_names", []))}
+        mesh_idx = len(meshes)
+        meshes.append(mesh_def)
+        nodes.append({"mesh": mesh_idx, "name": obj["name"]})
+
     gltf = {
         "asset": {"version": "2.0", "generator": "ComfyUI-GNMHead"},
         "scene": 0,
-        "scenes": [{"nodes": [0]}],
-        "nodes": [{"mesh": 0, "name": "GNMHeadBlendShapes"}],
-        "meshes": [{
-            "name": "GNMHeadBlendShapes",
-            "primitives": [{
-                "attributes": {"POSITION": pos_acc, "NORMAL": nrm_acc, "COLOR_0": col_acc},
-                "indices": idx_acc, "material": 0, "mode": 4, "targets": targets,
-            }],
-            "weights": [float(w) for w in weights],
-            "extras": {"targetNames": target_names},
-        }],
-        "materials": [{
-            "name": "GNM_BlendShape",
-            "pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 1], "metallicFactor": 0.0, "roughnessFactor": 0.75},
-            "doubleSided": True,
-        }],
+        "scenes": [{"nodes": list(range(len(nodes)))}],
+        "nodes": nodes,
+        "meshes": meshes,
+        "materials": materials,
         "accessors": accessors,
         "bufferViews": views,
         "buffers": [{"byteLength": offset}],
@@ -794,24 +804,29 @@ class GNMBlendShapeStudio(io.ComfyNode):
             hair_col = np.zeros((0, 3), np.float32)
 
         skin_col = np.tile(np.array([0.78, 0.62, 0.50, 1.0], np.float32), (head_v.shape[0], 1))
+        objects = [dict(
+            name="GNM_Head", positions=head_v * 0.001,
+            normals=_vertex_normals(head_v, head_f), colors=skin_col, faces=head_f,
+            morph_targets=[d * 0.001 for d in deltas_mm], target_names=target_names, weights=w,
+            material="GNM_Skin",
+        )]
         if hair_v.shape[0]:
             hair_rgba = np.concatenate([hair_col[:, :3], np.ones((hair_col.shape[0], 1), np.float32)], axis=1)
             colors = np.concatenate([skin_col, hair_rgba], axis=0)
             faces_all = np.concatenate([head_f, hair_f + head_v.shape[0]], axis=0)
+            objects.append(dict(
+                name="SAFE_Hair", positions=hair_v * 0.001,
+                normals=_vertex_normals(hair_v, hair_f), colors=hair_rgba, faces=hair_f,
+                material="SAFE_Hair",
+            ))
         else:
             colors = skin_col
             faces_all = head_f
-        base_v = np.concatenate([head_v, hair_v], axis=0)
-        normals = _vertex_normals(base_v, faces_all)
-        pad = np.zeros((hair_v.shape[0], 3), np.float32)
-        morph_m = [np.concatenate([d, pad], axis=0) * 0.001 for d in deltas_mm]
-        pos_m = base_v * 0.001
 
         full_output_folder, filename, counter, subfolder, _ = folder_paths.get_save_image_path(
             filename_prefix, folder_paths.get_output_directory())
         out_file = f"{filename}_{counter:05}_.glb"
-        _write_blendshape_glb(os.path.join(full_output_folder, out_file), pos_m, normals, colors,
-                              faces_all, morph_m, target_names, w)
+        _write_blendshape_glb(os.path.join(full_output_folder, out_file), objects)
 
         head_now = head_v + sum(w[i] * deltas_mm[i] for i in range(len(w)))
         mesh_v = np.concatenate([head_now, hair_v], axis=0)
