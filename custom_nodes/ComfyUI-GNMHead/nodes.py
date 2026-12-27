@@ -752,7 +752,7 @@ class GNMBlendShapeStudio(io.ComfyNode):
             GNM_HEAD.Input("gnm", tooltip="Загруженная модель GNM Head из GNM Head Load."),
             GNM_PARAMS.Input("identity", optional=True, tooltip="Коэффициенты личности (выход GNM Head Fit Image / GNM Identity Sample); пусто — шаблон."),
             GNM_PARAMS.Input("expression", optional=True, tooltip="Базовое выражение (выход GNM Head Fit Image / GNM Expression Sample); слайдеры добавляются к нему."),
-            io.Mesh.Input("hair", optional=True, tooltip="MESH волос из SAFE-Hair (в мм-пространстве шаблона SAFE-Hair). Голова выравнивается, корни волос притягиваются к голове."),
+            io.Mesh.Input("hair", optional=True, tooltip="MESH волос из SAFE-Hair (в мм-пространстве шаблона SAFE-Hair). Голова выравнивается, корни волос притягиваются к голове; привязанные волосы доступны на выходе hair_mesh для экспорта в Alembic."),
             io.String.Input("filename_prefix", default="3d/gnm_blendshape", tooltip="Префикс файла GLB в output (с morph targets / Shape Keys для Blender)."),
         ]
         for name, label in _BLEND_SHAPES:
@@ -766,7 +766,10 @@ class GNMBlendShapeStudio(io.ComfyNode):
             search_aliases=["gnm", "blend shape", "morph", "expression", "preview", "shape keys"],
             is_output_node=True,
             inputs=inputs,
-            outputs=[io.Mesh.Output(tooltip="Итоговый MESH (голова + волосы) с текущими весами Blend Shape, в мм-пространстве SAFE-Hair.")],
+            outputs=[
+                io.Mesh.Output(tooltip="Итоговый MESH (голова + волосы) с текущими весами Blend Shape, в мм-пространстве SAFE-Hair."),
+                io.Mesh.Output(display_name="hair_mesh", tooltip="Привязанные к голове волосы (трубки прядей) — подключается к SAFE-Hair Save Alembic (ABC)."),
+            ],
         )
 
     @classmethod
@@ -833,7 +836,12 @@ class GNMBlendShapeStudio(io.ComfyNode):
         mesh = io.Mesh.Type(vertices=torch.from_numpy(mesh_v.astype(np.float32))[None],
                             faces=torch.from_numpy(faces_all)[None],
                             vertex_colors=torch.from_numpy(colors[:, :3])[None])
-        return io.NodeOutput(mesh, ui=ui.Saved3DModels([ui.SavedResult(out_file, subfolder, io.FolderType.output)]))
+        hair_mesh = None
+        if hair_v.shape[0]:
+            hair_mesh = io.Mesh.Type(vertices=torch.from_numpy(hair_v)[None],
+                                     faces=torch.from_numpy(hair_f)[None],
+                                     vertex_colors=torch.from_numpy(hair_col[:, :3])[None])
+        return io.NodeOutput(mesh, hair_mesh, ui=ui.Saved3DModels([ui.SavedResult(out_file, subfolder, io.FolderType.output)]))
 
 
 class AttachHairToHead(io.ComfyNode):

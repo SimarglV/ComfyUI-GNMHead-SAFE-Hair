@@ -1,7 +1,11 @@
+import glob
 import logging
 import math
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import uuid
 
 import cv2
@@ -11,9 +15,10 @@ import torch
 from typing_extensions import override
 
 import folder_paths
-from comfy_api.latest import ComfyExtension, io, Types
+from comfy_api.latest import ComfyExtension, io, Types, ui
 
 PKG_DIR = os.path.dirname(os.path.abspath(__file__))
+_BLENDER_EXPORT_SCRIPT = os.path.join(PKG_DIR, "blender_export_hair_alembic.py")
 SAFE_HAIR_PKG = os.path.join(PKG_DIR, "SAFE-Hair")
 if SAFE_HAIR_PKG not in sys.path:
     sys.path.insert(0, SAFE_HAIR_PKG)
@@ -296,9 +301,9 @@ class SAFEHairReconstruct(io.ComfyNode):
                 io.Float.Input("min_occupancy", default=0.5, min=0.05, max=0.95, step=0.02,
                                tooltip="Порог occupancy фолликулов: меньше — гуще (больше прядей), больше — реже."),
                 io.Int.Input("mesh_strands", default=10000, min=0, max=32768, step=500,
-                             tooltip="Максимум прядей в MESH/GLB (0 — все); экспортируемый OBJ всегда содержит все пряди."),
+                             tooltip="Максимум прядей в MESH/GLB/ABC (0 — все); экспортируемый OBJ всегда содержит все пряди."),
                 io.Int.Input("mesh_points", default=16, min=4, max=64, step=2,
-                             tooltip="Точек на прядь в MESH/GLB; больше — плавнее изгибы, но тяжелее файл."),
+                             tooltip="Точек на прядь в MESH/GLB/ABC; больше — плавнее изгибы, но тяжелее файл."),
                 io.Image.Input("image_side", optional=True,
                                tooltip="Доп. вид сбоку/3-4 (экспериментальный multi-view merge в каноническом пространстве; профиль через 3DDFA)."),
                 io.Image.Input("image_back", optional=True,
@@ -463,10 +468,112 @@ class SAFEHairReconstruct(io.ComfyNode):
         return io.NodeOutput(prev, mesh, Types.File3D(files["obj"]))
 
 
+def _find_blender(blender_path):
+    candidates = []
+    if blender_path:
+        candidates.append(os.path.expanduser(blender_path.strip().strip('"')))
+    env_path = os.environ.get("BLENDER_PATH")
+    if env_path:
+        candidates.append(os.path.expanduser(env_path.strip().strip('"')))
+    which = shutil.which("blender")
+    if which:
+        candidates.append(which)
+    if sys.platform == "win32":
+        for root in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)"), os.environ.get("LOCALAPPDATA")):
+            if not root:
+                continue
+            candidates.extend(sorted(glob.glob(os.path.join(root, "Blender Foundation", "Blender *", "blender.exe")), reverse=True))
+            candidates.extend(sorted(glob.glob(os.path.join(root, "Programs", "Blender Foundation", "Blender *", "blender.exe")), reverse=True))
+    elif sys.platform == "darwin":
+        candidates.append("/Applications/Blender.app/Contents/MacOS/Blender")
+        candidates.extend(sorted(glob.glob("/Applications/Blender*.app/Contents/MacOS/Blender"), reverse=True))
+    else:
+        candidates.extend(("/usr/bin/blender", "/usr/local/bin/blender", "/snap/bin/blender", "/var/lib/flatpak/exports/bin/org.blender.Blender"))
+    for candidate in candidates:
+        if candidate and os.path.isfile(candidate):
+            return candidate
+    raise FileNotFoundError("Blender 4.3+ not found for Alembic export. Install Blender or set BLENDER_PATH / blender_path.")
+
+
+def _hair_tube_strands(hair):
+    verts = hair.vertices[0].detach().cpu().numpy().astype(np.float32)
+    faces = hair.faces[0].detach().cpu().numpy()
+    vertex_count = int(verts.shape[0])
+    tri_count = int(faces.shape[0])
+    numer = vertex_count - tri_count // 2
+    if faces.shape[1] != 3 or tri_count % 2 or numer <= 0 or numer % 3 or vertex_count % numer:
+        raise ValueError("SAFE-Hair ABC expects the strand tube MESH from SAFE-Hair Reconstruct or Attach Hair To Head, not a combined head+hair mesh.")
+    strand_count = numer // 3
+    point_count = vertex_count // numer
+    if point_count < 2 or tri_count != 6 * strand_count * (point_count - 1):
+        raise ValueError("SAFE-Hair ABC expects the strand tube MESH from SAFE-Hair Reconstruct or Attach Hair To Head, not a combined head+hair mesh.")
+    return verts.reshape(strand_count, point_count, 3, 3).mean(axis=2)
+
+
+class SAFEHairSaveAlembic(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="SAFEHairSaveAlembic",
+            display_name="SAFE-Hair Save Alembic (ABC)",
+            category="SAFE-Hair",
+            description="Write the SAFE-Hair strand MESH as an Alembic (.abc) hair-curves cache via headless Blender: one hair Curves object with strand positions and radius.",
+            search_aliases=["alembic", "abc", "hair", "groom", "curves", "export"],
+            is_output_node=True,
+            inputs=[
+                io.Mesh.Input("hair", tooltip="MESH волос из SAFE-Hair Reconstruct или Attach Hair To Head (трубки прядей). Не подавайте объединённый меш голова+волосы."),
+                io.String.Input("filename_prefix", default="3d/safehair", tooltip="Префикс пути .abc в папке output (например 3d/head_hair)."),
+                io.Float.Input("radius_mm", default=0.08, min=0.0, max=100.0, step=0.01,
+                               tooltip="Радиус кривой волоса в мм (0.08 мм — реальная толщина волоса; 0.8 мм — как у трубок MESH)."),
+                io.Float.Input("scale", default=0.001, min=0.000001, max=1000.0, step=0.001,
+                               tooltip="Масштаб из миллиметров в единицы файла: 0.001 — метры (Blender), 0.1 — сантиметры (как в игровом .hair.abc), 1.0 — миллиметры."),
+                io.Combo.Input("up_axis", options=["Y-up", "Z-up"], default="Y-up",
+                               tooltip="Ориентация осей в .abc: Y-up — как в игровом .hair.abc; Z-up — вертикаль Blender (совпадает с импортом GLB в Blender)."),
+                io.String.Input("blender_path", default="",
+                                tooltip="Путь к blender.exe (Blender 4.3+). Пусто — автоопределение: BLENDER_PATH, PATH, стандартные папки установки."),
+            ],
+            outputs=[io.String.Output(display_name="abc_path", tooltip="Абсолютный путь к сохранённому .abc файлу.")],
+        )
+
+    @classmethod
+    def execute(cls, hair, filename_prefix="3d/safehair", radius_mm=0.08, scale=0.001, up_axis="Y-up", blender_path=""):
+        points = _hair_tube_strands(hair) * float(scale)
+        if up_axis == "Z-up":
+            points = np.stack([points[..., 0], -points[..., 2], points[..., 1]], axis=-1)
+        points = np.ascontiguousarray(points, dtype=np.float32)
+        radii = np.full(points.shape[:2], max(float(radius_mm), 0.0) * float(scale), dtype=np.float32)
+        strands, strand_points = points.shape[:2]
+
+        full_output_folder, filename, counter, subfolder, _ = folder_paths.get_save_image_path(
+            filename_prefix, folder_paths.get_output_directory())
+        os.makedirs(full_output_folder, exist_ok=True)
+        out_file = f"{filename}_{counter:05}_.abc"
+        out_path = os.path.join(full_output_folder, out_file)
+        blender = _find_blender(blender_path)
+
+        with tempfile.TemporaryDirectory(prefix="safehair_abc_") as tmp:
+            data_path = os.path.join(tmp, "hair.npz")
+            np.savez(data_path, points=points, radii=radii)
+            cmd = [
+                blender, "--background", "--factory-startup", "--python-exit-code", "1",
+                "--python", _BLENDER_EXPORT_SCRIPT, "--", data_path, out_path, "SAFE_Hair",
+            ]
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                  timeout=600, creationflags=flags)
+        if proc.returncode != 0 or not os.path.isfile(out_path) or os.path.getsize(out_path) == 0:
+            if os.path.isfile(out_path):
+                os.remove(out_path)
+            log = "\n".join((proc.stdout + "\n" + proc.stderr).strip().splitlines()[-15:])
+            raise RuntimeError(f"Blender Alembic export failed (exit {proc.returncode}):\n{log}")
+
+        return io.NodeOutput(out_path, ui=ui.PreviewText(f"Saved {out_file} ({strands} strands x {strand_points} points)"))
+
+
 class SAFEHairExtension(ComfyExtension):
     @override
     async def get_node_list(self):
-        return [SAFEHairLoader, SAFEHairReconstruct]
+        return [SAFEHairLoader, SAFEHairReconstruct, SAFEHairSaveAlembic]
 
 
 async def comfy_entrypoint():

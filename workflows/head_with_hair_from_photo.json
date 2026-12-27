@@ -1,8 +1,8 @@
 {
   "id": "7f3c1d8e-4b2a-4c9f-9d21-5a6e8b0c3f47",
   "revision": 0,
-  "last_node_id": 16,
-  "last_link_id": 20,
+  "last_node_id": 17,
+  "last_link_id": 21,
   "nodes": [
     {
       "id": 1,
@@ -1026,7 +1026,7 @@
       "outputs": [],
       "title": "Как пользоваться",
       "widgets_values": [
-        "## Голова + причёска из фото\n1. Загрузите портрет в **Load Image** (лицо анфас, волосы хорошо видны).\n2. **GNM Head Fit Image** находит 468 (плотных) лицевых точек MediaPipe, сопоставляет их с поверхностью GNM и подгоняет личность/выражение под лицо на фото (dense_landmarks=True; выключите для быстрой 68-точечной подгонки). Зелёные кружки — точки на фото, красные — проекция GNM. `fit_expression` — подгонять выражение; `expression_strength` — усилить/ослабить; `iters` — итерации оптимизации.\n3. **SAFE-Hair Reconstruct** строит причёску по фото (~40–60 с). `refine` подгоняет пряди под маску волос; `seed = -1` — дефолт чекпоинта.\n4. Голова GNM переводится в мм-пространство шаблона SAFE-Hair (`scale 1217.2`, `translate (-1.4, -326, -72.2)`, `rotate (4.37, -0.95, -0.36)`) и совмещается с волосами во втором **Combine Meshes**.\n5. Результат — `output/3d/head_with_hair_*.glb`; полный OBJ волос сохраняется рядом как `output/safehair_*.obj`.\n6. **Attach Hair To Head** притягивает корни прядей к поверхности головы и плавно подгибает ближние участки прядей; сама голова не деформируется."
+        "## Голова + причёска из фото\n1. Загрузите портрет в **Load Image** (лицо анфас, волосы хорошо видны).\n2. **GNM Head Fit Image** находит 468 (плотных) лицевых точек MediaPipe, сопоставляет их с поверхностью GNM и подгоняет личность/выражение под лицо на фото (dense_landmarks=True; выключите для быстрой 68-точечной подгонки). Зелёные кружки — точки на фото, красные — проекция GNM. `fit_expression` — подгонять выражение; `expression_strength` — усилить/ослабить; `iters` — итерации оптимизации.\n3. **SAFE-Hair Reconstruct** строит причёску по фото (~40–60 с). `refine` подгоняет пряди под маску волос; `seed = -1` — дефолт чекпоинта.\n4. Голова GNM переводится в мм-пространство шаблона SAFE-Hair (`scale 1217.2`, `translate (-1.4, -326, -72.2)`, `rotate (4.37, -0.95, -0.36)`) и совмещается с волосами во втором **Combine Meshes**.\n5. Результат — `output/3d/head_with_hair_*.glb`; полный OBJ волос сохраняется рядом как `output/safehair_*.obj`.\n6. **Attach Hair To Head** притягивает корни прядей к поверхности головы и плавно подгибает ближние участки прядей; сама голова не деформируется.\n7. **SAFE-Hair Save Alembic (ABC)** сохраняет привязанные волосы (выход hair_mesh у Blend Shape Studio или Attach Hair To Head) как Alembic Curves в `output/3d/*.abc` (нужен Blender 4.3+). `scale=0.001` — метры, `0.1` — сантиметры; `up_axis=Y-up` — как в игровом `.hair.abc`, `Z-up` — вертикаль Blender. Разрешение прядей задаётся `mesh_strands` / `mesh_points` в SAFE-Hair Reconstruct."
       ],
       "widgets_values_named": {
         "text": "## Голова + причёска из фото\n1. Загрузите портрет в **Load Image** (лицо анфас, волосы хорошо видны).\n2. **GNM Head Fit Image** находит 68 лицевых точек (MediaPipe) и подгоняет личность и выражение GNM под лицо на фото. Зелёные кружки — точки на фото, красные — проекция GNM. `fit_expression` — подгонять выражение; `expression_strength` — усилить/ослабить; `iters` — итерации оптимизации.\n3. **SAFE-Hair Reconstruct** строит причёску по фото (~40–60 с). `refine` подгоняет пряди под маску волос; `seed = -1` — дефолт чекпоинта.\n4. Голова GNM переводится в мм-пространство шаблона SAFE-Hair (`scale 992`, `translate_y -234.4`, `translate_z -26.9`) и совмещается с волосами во втором **Combine Meshes**.\n5. Результат — `output/3d/head_with_hair_*.glb`; полный OBJ волос сохраняется рядом как `output/safehair_*.obj`."
@@ -1068,7 +1068,8 @@
           "name": "MESH",
           "type": "MESH",
           "links": [
-            20
+            20,
+            21
           ]
         }
       ],
@@ -1079,6 +1080,99 @@
         25.0,
         1.0
       ]
+    },
+    {
+      "id": 17,
+      "type": "SAFEHairSaveAlembic",
+      "pos": [
+        1878.3076923076922,
+        430
+      ],
+      "size": [
+        360,
+        190
+      ],
+      "flags": {},
+      "order": 12,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "SAFEHairSaveAlembic"
+      },
+      "inputs": [
+        {
+          "localized_name": "hair",
+          "name": "hair",
+          "type": "MESH",
+          "link": 21
+        },
+        {
+          "localized_name": "filename_prefix",
+          "name": "filename_prefix",
+          "type": "STRING",
+          "widget": {
+            "name": "filename_prefix"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "radius_mm",
+          "name": "radius_mm",
+          "type": "FLOAT",
+          "widget": {
+            "name": "radius_mm"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "scale",
+          "name": "scale",
+          "type": "FLOAT",
+          "widget": {
+            "name": "scale"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "up_axis",
+          "name": "up_axis",
+          "type": "COMBO",
+          "widget": {
+            "name": "up_axis"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "blender_path",
+          "name": "blender_path",
+          "type": "STRING",
+          "widget": {
+            "name": "blender_path"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "abc_path",
+          "name": "abc_path",
+          "type": "STRING",
+          "links": []
+        }
+      ],
+      "widgets_values": [
+        "3d/head_with_hair_from_photo",
+        0.08,
+        0.001,
+        "Y-up",
+        ""
+      ],
+      "widgets_values_named": {
+        "filename_prefix": "3d/head_with_hair_from_photo",
+        "radius_mm": 0.08,
+        "scale": 0.001,
+        "up_axis": "Y-up",
+        "blender_path": ""
+      }
     }
   ],
   "links": [
@@ -1201,6 +1295,14 @@
       8,
       5,
       "MESH"
+    ],
+    [
+      21,
+      16,
+      0,
+      17,
+      0,
+      "MESH"
     ]
   ],
   "groups": [
@@ -1246,7 +1348,7 @@
       "bounding": [
         420,
         370,
-        1451.6923076923072,
+        1838.3076923076924,
         699.0769230769224
       ],
       "color": "#a1309b",
