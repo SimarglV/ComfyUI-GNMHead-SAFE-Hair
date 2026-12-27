@@ -653,15 +653,15 @@ class ConformHeadToTemplate(io.ComfyNode):
         template = trimesh.Trimesh(data["vertices"], data["faces"], process=False)
         device = mesh.vertices.device
         v = mesh.vertices[0].detach().cpu().numpy().astype(np.float64)
+        allowed = np.zeros(v.shape[0], dtype=bool)
+        allowed[gnm.vertex_group_indices("skin_exterior")] = True
         protect = np.zeros(v.shape[0], dtype=bool)
         for group in ("hockey_mask", "ears"):
-            try:
-                protect[gnm.vertex_group_indices(group)] = True
-            except Exception:
-                pass
+            protect[gnm.vertex_group_indices(group)] = True
+        allowed &= ~protect
         closest, dist, _ = trimesh.proximity.closest_point(template, v)
         bounds = template.bounds
-        ok = (~protect) & (dist <= 45.0) & (v[:, 1] > bounds[0][1] - 5.0)
+        ok = allowed & (dist <= 35.0) & (v[:, 1] > -25.0)
         w = np.where(ok, float(strength), 0.0)[:, None]
         new_v = torch.from_numpy((v * (1.0 - w) + closest * w).astype(np.float32)).to(device)
         colors = mesh.vertex_colors.clone() if mesh.vertex_colors is not None else None
